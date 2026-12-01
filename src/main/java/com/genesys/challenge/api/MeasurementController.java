@@ -1,0 +1,330 @@
+package com.genesys.challenge.api;
+
+import com.genesys.challenge.model.Measurement;
+import com.genesys.challenge.store.Aggregation;
+import com.genesys.challenge.store.MetricAggregate;
+import com.genesys.challenge.store.Store;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+@Slf4j
+@RestController
+@RequestMapping("/measurements")
+public class MeasurementController {
+
+    /** Both bounds are whole days and both are included, so one day is the shortest window. */
+    private static final long SHORTEST_DAYS = 1;
+    private static final long LONGEST_DAYS = 30;
+
+    /** The epoch as a date: no reading predates it, so no window may start before it. */
+    private static final LocalDate EARLIEST_DAY = InputMeasurement.EARLIEST.atZone(ZoneOffset.UTC).toLocalDate();
+
+    /** The query takes these and nothing else: an unknown parameter is refused, as an unknown body attribute is. */
+    private static final List<String> QUERY_PARAMETERS =
+            List.of("sensor", "type", "aggregation", "from", "to");
+
+    private final Store store;
+    private final Clock clock;
+
+    public MeasurementController(Store store, Clock clock) {
+        this.store = store;
+        this.clock = clock;
+    }
+
+    /**
+     * Records one measurement for a sensor id. recorded_at is the observation time and may lead the
+     * server clock by at most a minute; the id is assigned by the store. An attribute this record does
+     * not declare is rejected, not dropped.
+     */
+    @Operation(summary = "Record one measurement",
+            description = "Records a single reading of one metric from one sensor. The body carries exactly "
+                    + "one metric; there is no batch form. id is server-assigned and rejected in the body. "
+                    + "The value is recorded to " + InputMeasurement.VALUE_DECIMALS
+                    + " decimal places; a finer reading is refused rather than rounded. A reading that "
+                    + "already exists for the same sensor, type and recorded_at is refused, because "
+                    + "updates are not supported.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "201", description = "Recorded; the body carries the new id"),
+            @ApiResponse(responseCode = "400", description = "Invalid input: a missing field, a value "
+                    + "of the wrong JSON type, an unknown type, an out-of-range value, a value finer than "
+                    + InputMeasurement.VALUE_DECIMALS + " decimal places, a sensor id below zero, "
+                    + "recorded_at more than a minute ahead of the "
+                    + "server clock, or an attribute the request does not declare"),
+            @ApiResponse(responseCode = "409", description = "A reading for this sensor, type and "
+                    + "recorded_at already exists"),
+            @ApiResponse(responseCode = "415", description = "Request body is not application/json"),
+            @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
+                    + "answer; the same request may succeed if retried")})
+    @PostMapping
+    public ResponseEntity<Map<String, Integer>> add(@RequestBody InputMeasurement measurement) {
+
+        // the field rules and the type lookup live on the request record; see InputMeasurement.toStore
+        Measurement toStore = measurement.toStore(clock);
+
+        int id;
+        try {
+            id = store.add(toStore);
+        } catch (Store.AlreadyExistsException e) {
+            log.warn("duplicate measurement rejected: {}", measurement);
+            // the instant stored, which a truncated recording makes different from the one sent
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "a measurement of " + toStore.of().label
+                    + " for this sensor at " + toStore.recorded_at() + " already exists", e);
+        }
+
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id));
+    }
+
+    /**
+     * Aggregates the requested statistics per (sensor, type) over the days the caller names, and
+     * reports the days it used. Omitted sensor/type mean "all". Both bounds are dates, and both days
+     * are covered in full; the window is 1 to 30 days counting both ends. With neither date the
+     * answer covers the day of the newest reading — the latest data. One date alone is refused: the
+     * other end is undefined, so there is no answer to give.
+     */
+    @Operation(summary = "Aggregate measurements by sensor and metric",
+            description = """
+                    A query defines four things, each with the answer the requirement asks for:
+                    sensor: one or more ids, or all. Omit it, or send it with no value, for every sensor.
+                    type: the metrics to include, such as temperature and humidity. Omit for every metric.
+                    aggregation: the statistic for the metric, min, max, sum or average. Average when not
+                    given.
+                    from and to: a date range between one day and one month, both days included in full.
+                    With neither date the latest data is queried, which is the day of the newest reading.
+                    Returns one row per (sensor, metric, statistic) with readings in that range, plus the
+                    range the answer covers, so a caller who sent neither date can see what was used. A
+                    pair with no readings is absent rather than reported as zero.
+                    Dates, not times: from and to are whole days such as 2026-11-30, and both are included
+                    in full, so to covers its day through 23:59:59.999. Days are UTC days: a reading at
+                    2026-11-30T23:00:00+02:00 falls on 2026-11-30 in UTC only once that local day has passed.
+                    A range is both dates or neither: one date alone leaves the other end undefined and is
+                    refused.
+                    Statistics are over readings, not over time: the reporting interval is unknown, so an
+                    average is the mean of the stored values and a sum adds readings, not elapsed time. A
+                    sum over a rate such as precipitation is arithmetically valid but is not an
+                    accumulation over the range.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The window used, and one row per "
+                    + "(sensor, metric, statistic) with data"),
+            @ApiResponse(responseCode = "400", description = "A parameter this query does not take, a "
+                    + "type that is not a metric name, a statistic that is not min, max, sum or average, an "
+                    + "empty value for 'type' or 'aggregation', a date that is not a date or carries a time "
+                    + "of day, only one of 'from' and 'to', 'to' before 'from', or a range outside 1 to 30 days"),
+            @ApiResponse(responseCode = "500", description = "A stored value this build cannot read, or a "
+                    + "failure inside the store"),
+            @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
+                    + "answer; the same request may succeed if retried")})
+    @GetMapping("/aggregate")
+    public AggregateResponse aggregate(
+            @Parameter(description = "One or more sensor ids, or all: omit it, or send 'sensor=' with "
+                    + "no value, to include every sensor. Repeat for several.")
+            @RequestParam(name = "sensor", required = false) List<Integer> sensor,
+            @Parameter(description = "The metrics to include, by name such as temperature and "
+                    + "humidity; omit for every metric. Repeat for several.")
+            @RequestParam(name = "type", required = false) List<String> metric,
+            @Parameter(description = "The statistic for the metric: min, max, sum or average. Average "
+                    + "when not given; repeat for several.")
+            @RequestParam(name = "aggregation", required = false, defaultValue = "average") List<String> aggregation,
+            @Parameter(description = "First UTC day of the range, included in full: a date such as "
+                    + "2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the latest data.")
+            @RequestParam(name = "from", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @Parameter(description = "Last UTC day of the range, included in full through 23:59:59.999: a "
+                    + "date, not a time. Send it with 'from'; send neither, or both blank, for the latest data.")
+            @RequestParam(name = "to", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            HttpServletRequest request) {
+
+        // a list of ids has no single value to test, and no ids means all sensors, which the
+        // requirement asks for; a blank metric or statistic is a mistake, not a request for everything
+        requireNoBlankValues(request);
+        requireKnownParameters(request);
+        // a one-sided range has no answer to give: refuse it before the store is asked anything
+        requireBothOrNeither(from, to);
+
+        // only a request with no range at all needs the newest reading, and only it pays for the query
+        Window window = null == from
+                ? dayOf(store.latestRecordedAt(), Instant.now(clock))
+                : window(from, to);
+
+        // 'sensor=' with no value binds as a list holding null, and no ids means all sensors
+        List<MetricAggregate> rows = store.aggregate(
+                null == sensor ? List.of() : sensor.stream().filter(id -> null != id).toList(),
+                null == metric ? List.of() : metric.stream().map(MeasurementController::asOf)
+                        .map(of -> of.label).toList(),
+                window.start(), window.end(), statistics(aggregation));
+
+        return new AggregateResponse(window.from(), window.to(), rows.stream()
+                .map(row -> new AggregateResult(row.sensor_id(), named(row.metric()),
+                        row.aggregation().label, row.value()))
+                .toList());
+    }
+
+    /**
+     * The window a request that names no range gets: the latest data, which is the single day the newest
+     * reading falls on, or today's when the store holds nothing. One day is always inside the allowed
+     * span, so there is nothing to validate. Days are UTC days.
+     */
+    static Window dayOf(Instant latest, Instant now) {
+        LocalDate day = (null == latest ? now : latest).atZone(ZoneOffset.UTC).toLocalDate();
+        return new Window(day, day);
+    }
+
+    /**
+     * The window a request named, or a 400 naming what is wrong with it. Days are UTC days: from starts
+     * at 00:00:00.000 and to ends at the last millisecond of its own day, so both are covered in full.
+     */
+    static Window window(LocalDate from, LocalDate to) {
+
+        // a date before the epoch converts to an instant that throws later, in the store's timestamp
+        // conversion: a 400 here names the parameter instead of surfacing a 500 from the driver
+        if (from.isBefore(EARLIEST_DAY) || to.isBefore(EARLIEST_DAY)) {
+            log.warn("rejected date window {} to {}: before {}", from, to, EARLIEST_DAY);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "the date window must start on or after " + EARLIEST_DAY);
+        }
+        if (to.isBefore(from)) {
+            log.warn("rejected date window {} to {}: to is before from", from, to);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "to must be on or after from");
+        }
+        long days = ChronoUnit.DAYS.between(from, to) + 1;
+        if (days < SHORTEST_DAYS || days > LONGEST_DAYS) {
+            log.warn("rejected date window {} to {}: {} days, allowed 1 to 30", from, to, days);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "the date window must span between 1 and 30 days, but covered " + days);
+        }
+        return new Window(from, to);
+    }
+
+    /**
+     * The brief defines a window by both dates or by neither. One date alone has no defined other
+     * end, so there is no answer to give and nothing to infer from the missing one.
+     */
+    static void requireBothOrNeither(LocalDate from, LocalDate to) {
+        if ((null == from && null == to) || (null != from && null != to)) {
+            return;
+        }
+        String sent = null != from ? "from" : "to";
+        String missing = null != from ? "to" : "from";
+        String end = null != from ? "end" : "start";
+        log.warn("rejected date window: '{}' sent without '{}'", sent, missing);
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "'" + sent + "' was sent without '" + missing + "': the window has no defined " + end
+                        + ". Send both dates, or neither for the latest data.");
+    }
+
+    /**
+     * A blank value for a name or a statistic is a client mistake, not a request for everything, so each
+     * parameter says what omitting it would have meant. Sensor ids are not checked here: their empty form
+     * means all, which is what the requirement asks for, and a list of ids has no single value to test.
+     * <p>
+     * A list and not a map, ordered by this declaration: a request sending both blank always hears about
+     * the same one, where a map's iteration order would decide it afresh on every run.
+     */
+    private static final List<Map.Entry<String, String>> BLANK_REJECTIONS = List.of(
+            Map.entry("type", "omit it to mean every metric"),
+            Map.entry("aggregation", "omit it for the average"));
+
+    private static void requireNoBlankValues(HttpServletRequest request) {
+        for (Map.Entry<String, String> parameter : BLANK_REJECTIONS) {
+            String name = parameter.getKey();
+            String[] values = request.getParameterValues(name);
+            if (null == values) {
+                continue;
+            }
+            // the container never yields a null element, only empty strings
+            for (String value : values) {
+                if (value.isBlank()) {
+                    log.warn("rejected query parameter '{}': sent with no value", name);
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "'" + name + "' has no value; " + parameter.getValue());
+                }
+            }
+        }
+    }
+
+    /** An unknown parameter is refused rather than ignored, matching how the body treats an unknown attribute. */
+    private static void requireKnownParameters(HttpServletRequest request) {
+        for (String name : request.getParameterMap().keySet()) {
+            if (!QUERY_PARAMETERS.contains(name)) {
+                log.warn("rejected unknown query parameter '{}'", name);
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "'" + name + "' is not a parameter of this query; it takes "
+                                + String.join(", ", QUERY_PARAMETERS));
+            }
+        }
+    }
+
+    /** The published label a stored metric names; a text this build cannot name is broken data. */
+    private static String named(String metric) {
+        Optional<Measurement.Of> of = Measurement.Of.byLabel(metric);
+        if (of.isEmpty()) {
+            log.error("rejected an aggregate over an unknown stored metric: '{}'", metric);
+            throw new Store.CorruptDataException("the store holds a metric this build cannot name: " + metric);
+        }
+        return of.get().label;
+    }
+
+    /** Only called with a non-blank label: the body and the query parameters are checked first. */
+    private static Measurement.Of asOf(String label) {
+        Optional<Measurement.Of> of = Measurement.Of.byLabel(label);
+        if (of.isEmpty()) {
+            log.warn("rejected unknown metric '{}': one of {}", label, Measurement.Of.LABELS);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "'type' must be one of " + Measurement.Of.LABELS + ", not '" + label + "'");
+        }
+        return of.get();
+    }
+
+    /** Matched on the published label, not the enum constant name, so the wire name can differ from the code. */
+    private static Aggregation statistic(String name) {
+        Optional<Aggregation> aggregation = Aggregation.byLabel(name);
+        if (aggregation.isEmpty()) {
+            log.warn("rejected unknown statistic '{}': one of {}", name, Aggregation.LABELS);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "unknown aggregation: " + name);
+        }
+        return aggregation.get();
+    }
+
+    private static List<Aggregation> statistics(List<String> names) {
+        return names.stream().map(MeasurementController::statistic).distinct().toList();
+    }
+
+    /**
+     * The days a request asked for, resolved to the instants the store is queried with. Both ends are
+     * whole days, so {@code to} runs to the last millisecond of its own day: the end is exclusive of
+     * the following midnight, which includes 23:59:59.999.
+     */
+    record Window(LocalDate from, LocalDate to) {
+
+        Instant start() {
+            return from.atStartOfDay(ZoneOffset.UTC).toInstant();
+        }
+
+        Instant end() {
+            return to.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        }
+    }
+}

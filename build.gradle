@@ -1,0 +1,116 @@
+plugins {
+	id 'java'
+	id 'jacoco'
+	id 'info.solidsoft.pitest' version '1.19.0'
+	id 'org.springframework.boot' version '4.2.0'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.genesys'
+version = '0.0.1-SNAPSHOT'
+
+// built against spring-boot 4.2.0, the same release the app is on
+ext.springdocVersion = '3.2.1'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+jacoco {
+	// 0.8.16 is the first release that reads Java 25 class files
+	toolVersion = '0.8.16'
+}
+
+tasks.named('jacocoTestReport') {
+	// the document test runs in generateOpenApi, so its coverage of the customizers counts too
+	dependsOn tasks.named('generateOpenApi')
+	executionData files(layout.buildDirectory.file('jacoco/test.exec'),
+			layout.buildDirectory.file('jacoco/generateOpenApi.exec'))
+	reports {
+		html.required = true
+		xml.required = true
+	}
+}
+
+dependencies {
+	implementation 'org.springframework.boot:spring-boot-starter-data-jdbc'
+	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	// the API document at /v3/api-docs and /swagger-ui.html is generated from these controllers and models
+	implementation "org.springdoc:springdoc-openapi-starter-webmvc-ui:${springdocVersion}"
+	compileOnly 'org.projectlombok:lombok'
+	developmentOnly 'org.springframework.boot:spring-boot-devtools'
+	runtimeOnly 'com.h2database:h2'
+	annotationProcessor 'org.projectlombok:lombok'
+	annotationProcessor 'org.springframework.boot:spring-boot-configuration-processor'
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-jdbc-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testCompileOnly 'org.projectlombok:lombok'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	testAnnotationProcessor 'org.projectlombok:lombok'
+}
+
+def generatedApiDoc = layout.buildDirectory.file('openapi/openapi.json')
+def repoApiDoc = layout.projectDirectory.file('openapi.json')
+
+// Boots the app once and writes the served document. A test task of its own, so `-x test` cannot
+// strip the document of its generator and leave the committed copy stale.
+tasks.register('generateOpenApi', Test) {
+	group = 'documentation'
+	description = 'Writes the served OpenAPI document to build/openapi/openapi.json.'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform()
+	filter.includeTestsMatching 'com.genesys.challenge.api.OpenApiDocumentTests'
+	// the test writes here itself: a Test task runs in the project directory, so no system property
+	// has to be threaded through this task, the IDE and pitest alike
+	outputs.file(generatedApiDoc)
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+	// generateOpenApi runs the document test; running it here too would boot a second context
+	filter.excludeTestsMatching 'com.genesys.challenge.api.OpenApiDocumentTests'
+}
+
+// Writes the repo copy only when the bytes differ, so an unchanged document is never touched.
+tasks.register('updateOpenApi') {
+	group = 'documentation'
+	description = 'Writes the regenerated document to openapi.json only when it changed.'
+	dependsOn tasks.named('generateOpenApi')
+	inputs.file(generatedApiDoc)
+	outputs.file(repoApiDoc)
+	onlyIf { !project.hasProperty('noOpenApiSync') }
+	doLast {
+		def generated = generatedApiDoc.get().asFile
+		def committed = repoApiDoc.asFile
+		// stream both files; -1 means identical
+		if (committed.exists()
+				&& -1L == java.nio.file.Files.mismatch(generated.toPath(), committed.toPath())) {
+			logger.lifecycle('openapi.json unchanged')
+			return
+		}
+		java.nio.file.Files.copy(generated.toPath(), committed.toPath(),
+				java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+		logger.lifecycle("openapi.json updated (${generated.length()} bytes)")
+	}
+}
+
+pitest {
+	pitestVersion = '1.30.2'
+	junit5PluginVersion = '1.2.3'
+	targetClasses = ['com.genesys.challenge.*']
+	targetTests = ['com.genesys.challenge.*']
+	threads = 4
+	timestampedReports = false
+	outputFormats = ['HTML', 'XML']
+}
+
+tasks.named('build') {
+	dependsOn tasks.named('updateOpenApi')
+}

@@ -1,0 +1,6 @@
+// lets Gradle download the JDK 25 toolchain the build declares, so a machine without one can build
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+rootProject.name = 'challenge'

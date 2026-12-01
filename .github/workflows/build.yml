@@ -1,0 +1,21 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew build --console=plain
+      # the build regenerates openapi.json; a copy that has drifted must fail. status, not diff:
+      # git diff exits 0 for an untracked path, which would make this step pass vacuously
+      - run: test -z "$(git status --porcelain -- openapi.json)" || { git status --short -- openapi.json; exit 1; }

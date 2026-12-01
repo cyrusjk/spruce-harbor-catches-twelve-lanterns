@@ -1,0 +1,31 @@
+spring:
+  application:
+    name: challenge
+  datasource:
+    # in-memory and empty on every boot; the app reloads the fixture through store.test_data_file
+    url: jdbc:h2:mem:challenge;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  mvc:
+    problemdetails:
+      # every error carries a detail body instead of the default message-less payload
+      enabled: true
+  jackson:
+    deserialization:
+      # a body attribute the request record does not declare is a client error, not something to drop
+      fail-on-unknown-properties: true
+      # a decimal in an integer field is illegal data: 7.9 must not silently become sensor 7
+      accept-float-as-int: false
+
+server:
+  address: 0.0.0.0
+  port: 8080
+
+store:
+  type: h2
+  # run the schema script on startup; store.init_file is required when true
+  init_db: true
+  init_file: classpath:store/impl/h2/schema.sql
+  # run the seed script on startup; store.test_data_file is required when true
+  load_test_data: true
+  test_data_file: classpath:store/impl/h2/test_data.sql
