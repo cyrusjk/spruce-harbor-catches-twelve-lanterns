@@ -124,7 +124,7 @@ public class MeasurementController {
     @Operation(operationId = "measurements", summary = "List measurements, or aggregate them by sensor and metric",
             description = """
                     A query defines four things, each with the answer the requirement asks for:
-                    sensor: one or more ids, or all. Omit it, or send it with no value, for every sensor.
+                    sensor: one or more ids, one 'sensor' per id. Omit it for every sensor.
                     type: the metrics to include, such as temperature and humidity. Omit for every metric.
                     aggregation: the statistic for the metric, min, max, sum or average. Omit it and the
                     readings themselves are returned; send it and one row per (sensor, metric, statistic)
@@ -149,7 +149,7 @@ public class MeasurementController {
                             schema = @Schema(oneOf = {MeasurementsResponse.class, AggregateResponse.class}))),
             @ApiResponse(responseCode = "400", description = "A parameter this query does not take, a "
                     + "type that is not a metric name, a statistic that is not min, max, sum or average, an "
-                    + "empty value for 'type' or 'aggregation', a date that is not a date or carries a time "
+                    + "empty value for 'sensor', 'type' or 'aggregation', a date that is not a date or carries a time "
                     + "of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', "
                     + "or a range outside 1 to 30 days",
                     content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
@@ -164,8 +164,8 @@ public class MeasurementController {
                     content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
     @GetMapping(params = "aggregation")
     public AggregateResponse aggregates(
-            @Parameter(description = "One or more sensor ids, or all: omit it, or send 'sensor=' with "
-                    + "no value, to include every sensor. Repeat for several.")
+            @Parameter(description = "One or more sensor ids, one 'sensor' per id such as "
+                    + "'sensor=1&sensor=2'. Omit the parameter to include every sensor.")
             @RequestParam(name = "sensor", required = false) List<Integer> sensor,
             @Parameter(description = "The metrics to include, by name such as temperature and "
                     + "humidity; omit for every metric. Repeat for several.")
@@ -231,9 +231,9 @@ public class MeasurementController {
         // a one-sided range has no answer to give: refuse it before the store is asked anything
         requireBothOrNeither(from, to);
 
-        // 'sensor=' with no value binds as a list holding null, and no ids means all sensors
-        List<Integer> sensors = null == sensor ? List.of()
-                : sensor.stream().filter(id -> null != id).toList();
+        // the parameter's absence means all sensors; a blank one is refused above, so every element of
+        // a present list is an id
+        List<Integer> sensors = null == sensor ? List.of() : sensor;
         List<Integer> negative = sensors.stream().filter(id -> id < 0).toList();
         if (!negative.isEmpty()) {
             // a sensor id is a number, not a reference, so a negative one is not wrong input to fix —
@@ -314,11 +314,12 @@ public class MeasurementController {
     }
 
     /**
-     * A blank value for a name or a statistic is a client mistake, not a request for everything, so each
-     * parameter says what omitting it would have meant. Sensor ids are not checked here: their empty form
-     * means all, which is what the requirement asks for, and a list of ids has no single value to test.
+     * A blank value is a client mistake, not a request for everything, so each parameter says what
+     * omitting it would have meant. {@code sensor} is included because omitting the parameter is what
+     * means "every sensor": the parameter with no value asks for neither a filter nor all of them.
      */
     private static void requireNoBlankValues(HttpServletRequest request) {
+        requireNotBlank(request, "sensor", "omit it to include every sensor");
         requireNotBlank(request, "type", "omit it to mean every metric");
         requireNotBlank(request, "aggregation", "omit it to list the readings themselves");
     }

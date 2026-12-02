@@ -191,6 +191,8 @@ class MeasurementApiTests {
     @Test
     void rejectsABlankParameterValue() throws Exception {
         // blank is a client mistake, and each parameter says what omitting it would have meant
+        assertDetail(perform(get("/measurements?sensor="), 400),
+                "'sensor' has no value; omit it to include every sensor");
         assertDetail(perform(get("/measurements?type="), 400),
                 "'type' has no value; omit it to mean every metric");
         assertDetail(perform(get("/measurements?aggregation="), 400),

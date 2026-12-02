@@ -77,13 +77,16 @@ class AggregationApiTests {
     }
 
     @Test
-    void treatsAnEmptySensorListAsAllSensors() throws Exception {
-        // 'sensor=' binds as a list holding null: it must mean every sensor, not none of them
-        JsonNode explicitEmpty = aggregate("sensor=&aggregation=average&from=" + TODAY + "&to=" + TODAY);
-        JsonNode omitted = aggregate("aggregation=average&from=" + TODAY + "&to=" + TODAY);
-
-        assertEquals(omitted.get("results"), explicitEmpty.get("results"),
-                "an empty sensor list must answer exactly as no filter does");
+    void rejectsABlankSensorIdInsteadOfTreatingItAsEverySensor() throws Exception {
+        // the parameter's absence means all sensors; sent with no value it names no id, which is a
+        // mistake rather than a second way to ask for all of them
+        MvcResult result = mockMvc.perform(get("/measurements?sensor=&aggregation=average&from=" + TODAY
+                        + "&to=" + TODAY))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        JsonNode problem = JSON.readTree(result.getResponse().getContentAsString());
+        assertEquals("'sensor' has no value; omit it to include every sensor",
+                problem.get("detail").asString());
     }
 
     @Test

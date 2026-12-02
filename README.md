@@ -91,7 +91,7 @@ curl 'http://localhost:8080/measurements?sensor=1&type=temperature&aggregation=a
 
 | parameter | meaning |
 |---|---|
-| `sensor` | repeatable; omit it, or send `sensor=` with no value, for all sensors |
+| `sensor` | repeatable, one `sensor` per id; omit the parameter for all sensors, and send a value each time it appears |
 | `type` | repeatable metric name; omit for all |
 | `aggregation` | `min`, `max`, `sum` or `average`; repeatable. Omit it to get the readings themselves |
 | `from` | first UTC day, included in full; a date such as `2026-11-30`, no time of day; send it with `to`, once |
@@ -114,8 +114,8 @@ Both bounds or neither. One bound alone is refused with a `400` saying the windo
 or end, because the brief defines only "a range" and "not specified" and says nothing about inventing
 the other end. A bound sent twice is refused as well: one date cannot say which end it is, and taking
 the first would silently drop the second. A blank bound counts as absent, so `from=&to=` asks for the
-default while `from=&to=2026-11-30` is one bound alone. A blank `type` or `aggregation`, in contrast, is a `400`:
-omitting them means "all metrics" and "the readings themselves", and an empty value is a client
+default while `from=&to=2026-11-30` is one bound alone. A blank `sensor`, `type` or `aggregation`, in contrast, is a `400`:
+omitting them means "all sensors", "all metrics" and "the readings themselves", and an empty value is a client
 mistake rather than that request. A parameter the query does not take is refused too, as an unknown
 body attribute is.
 
@@ -354,10 +354,10 @@ A rule sits with the code that owns it — the field rules on the request record
 function — so the tests that can run without a web context do, a web context is only paid for where
 the web layer is what is under test, and a real port only where the container or the socket is.
 
-Coverage is measured, not asserted: line 484 of 487 (99.4%), the three uncovered lines being `main()`
-and one `return null` in the error advice that no input reaches; branch 240 of 269 (89.2%), where the
+Coverage is measured, not asserted: line 487 of 490 (99.4%), the three uncovered lines being `main()`
+and one `return null` in the error advice that no input reaches; branch 232 of 257 (90.3%), where the
 uncovered half of each pair is the side a request never takes. Mutation testing (`pitest`) rewrites
-the bytecode and checks the suite notices: **240 mutants, 240 killed**, with none surviving or left
+the bytecode and checks the suite notices: **239 mutants, 239 killed**, with none surviving or left
 uncovered. `.github/workflows/build.yml` runs the build on JDK 25 and fails if the regenerated
 `openapi.json` differs from the committed one, and attaches the JaCoCo report as the `jacoco`
 artifact. Mutation testing is too slow for a push, so `.github/workflows/pitest.yml` runs it nightly

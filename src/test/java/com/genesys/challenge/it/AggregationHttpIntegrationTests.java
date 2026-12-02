@@ -122,15 +122,15 @@ class AggregationHttpIntegrationTests {
     }
 
     @Test
-    void treatsAnEmptySensorListAsAllSensors() {
-        Reply empty = ApiCalls.get(port, "/measurements?sensor=&from=" + TODAY + "&to=" + TODAY
-                + "&aggregation=average");
-        Reply omitted = ApiCalls.get(port, "/measurements?from=" + TODAY + "&to=" + TODAY
+    void rejectsABlankSensorIdInsteadOfAnsweringForEverySensor() {
+        // the parameter's absence is what means all sensors; 'sensor=' with no value is a mistake
+        Reply response = ApiCalls.get(port, "/measurements?sensor=&from=" + TODAY + "&to=" + TODAY
                 + "&aggregation=average");
 
-        assertEquals(200, empty.status(), empty.body());
-        assertEquals(omitted.json().get("results"), empty.json().get("results"),
-                "an empty sensor list must answer exactly as no filter does");
+        assertEquals(400, response.status(), response.body());
+        assertEquals("urn:problem-type:invalid-value", response.json().get("type").asString());
+        assertEquals("'sensor' has no value; omit it to include every sensor",
+                response.json().get("detail").asString());
     }
 
     @Test
