@@ -36,8 +36,8 @@ class ServletContainerIntegrationTests {
     }
 
     @Test
-    void marksAGetOnAWriteEndpointAsNotAllowedAndNotRetryable() {
-        Reply response = ApiCalls.get(port, "/measurements");
+    void marksADeleteOfACollectionAsNotAllowedAndNotRetryable() {
+        Reply response = ApiCalls.send(port, "DELETE", "/measurements", null, java.util.Map.of());
 
         assertEquals(405, response.status(), response.body());
         assertTrue(response.contentType().startsWith("application/problem+json"), response.contentType());
@@ -62,7 +62,7 @@ class ServletContainerIntegrationTests {
 
     @Test
     void refusesARepresentationTheClientCannotAccept() {
-        Reply response = ApiCalls.getAccepting(port, "/measurements/aggregate", "application/xml");
+        Reply response = ApiCalls.getAccepting(port, "/measurements", "application/xml");
 
         assertTrue(response.status() >= 400 && response.status() < 500,
                 response.status() + " " + response.body());

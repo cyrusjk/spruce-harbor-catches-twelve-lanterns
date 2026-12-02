@@ -70,6 +70,7 @@ class OpenApiConfiguration {
                 return;
             }
             setEnum(openApi, "InputMeasurement", "type", Measurement.Of.LABELS);
+            setEnum(openApi, "MeasurementResult", "type", Measurement.Of.LABELS);
             setEnum(openApi, "AggregateResult", "metric", Measurement.Of.LABELS);
             setEnum(openApi, "AggregateResult", "statistic", Aggregation.LABELS);
         };

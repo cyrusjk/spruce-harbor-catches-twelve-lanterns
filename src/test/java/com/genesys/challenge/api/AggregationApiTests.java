@@ -89,14 +89,15 @@ class AggregationApiTests {
     @Test
     void returnsNoRowsForAWindowWithoutReadings() throws Exception {
         // four months back: inside the accepted span, well before the fixture's 30 days
-        JsonNode body = aggregate("from=" + TODAY.minusDays(120) + "&to=" + TODAY.minusDays(119));
+        JsonNode body = aggregate("from=" + TODAY.minusDays(120) + "&to=" + TODAY.minusDays(119)
+                + "&aggregation=average");
         assertEquals(0, body.get("results").size(), body.toString());
     }
 
     @Test
     void echoesTheWindowTheCallerAskedFor() throws Exception {
         LocalDate from = TODAY.minusDays(3);
-        JsonNode body = aggregate("from=" + from + "&to=" + TODAY);
+        JsonNode body = aggregate("from=" + from + "&to=" + TODAY + "&aggregation=average");
         assertEquals(from.toString(), body.get("from").asString());
         assertEquals(TODAY.toString(), body.get("to").asString());
     }
@@ -134,10 +135,11 @@ class AggregationApiTests {
                 .andExpect(status().isCreated());
         LocalDate day = at.atZone(ZoneOffset.UTC).toLocalDate();
 
-        JsonNode ownDay = aggregate("sensor=601&from=" + day + "&to=" + day);
+        JsonNode ownDay = aggregate("sensor=601&from=" + day + "&to=" + day + "&aggregation=average");
         assertEquals(1, ownDay.get("results").size(), ownDay.toString());
 
-        JsonNode dayBefore = aggregate("sensor=601&from=" + day.minusDays(1) + "&to=" + day.minusDays(1));
+        JsonNode dayBefore = aggregate("sensor=601&from=" + day.minusDays(1) + "&to=" + day.minusDays(1)
+                + "&aggregation=average");
         assertEquals(0, dayBefore.get("results").size(), dayBefore.toString());
     }
 
@@ -148,7 +150,7 @@ class AggregationApiTests {
         mockMvc.perform(post("/measurements").contentType(APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated());
 
-        JsonNode document = aggregate("sensor=602");
+        JsonNode document = aggregate("sensor=602&aggregation=average");
 
         // no dates: the window is the single day the newest reading falls on, both ends included
         assertEquals(TODAY.toString(), document.get("from").asString());
@@ -158,14 +160,14 @@ class AggregationApiTests {
     @Test
     void rejectsAQueryWithOnlyOneBound() throws Exception {
         // no defined other end, so there is no answer to give rather than a guess to defend
-        MvcResult onlyEnd = mockMvc.perform(get("/measurements/aggregate?sensor=1&to=" + TODAY))
+        MvcResult onlyEnd = mockMvc.perform(get("/measurements?sensor=1&to=" + TODAY))
                 .andExpect(status().isBadRequest())
                 .andReturn();
         assertEquals("'to' was sent without 'from': the window has no defined start. Send both dates, "
                         + "or neither for the latest data.",
                 JSON.readTree(onlyEnd.getResponse().getContentAsString()).get("detail").asString());
 
-        MvcResult onlyStart = mockMvc.perform(get("/measurements/aggregate?sensor=1&from=" + TODAY))
+        MvcResult onlyStart = mockMvc.perform(get("/measurements?sensor=1&from=" + TODAY))
                 .andExpect(status().isBadRequest())
                 .andReturn();
         assertEquals("'from' was sent without 'to': the window has no defined end. Send both dates, "
@@ -175,7 +177,7 @@ class AggregationApiTests {
 
     @Test
     void rejectsAnUnknownTypeOnAQuery() throws Exception {
-        MvcResult result = mockMvc.perform(get("/measurements/aggregate?type=smog&from=" + TODAY.minusDays(1)
+        MvcResult result = mockMvc.perform(get("/measurements?type=smog&from=" + TODAY.minusDays(1)
                         + "&to=" + TODAY))
                 .andExpect(status().isBadRequest())
                 .andReturn();
@@ -185,7 +187,7 @@ class AggregationApiTests {
 
     @Test
     void rejectsATimeOfDayInTheWindow() throws Exception {
-        MvcResult result = mockMvc.perform(get("/measurements/aggregate?from=2026-11-30T10:00:00Z&to=2026-12-01"))
+        MvcResult result = mockMvc.perform(get("/measurements?from=2026-11-30T10:00:00Z&to=2026-12-01"))
                 .andExpect(status().isBadRequest())
                 .andReturn();
         JsonNode problem = JSON.readTree(result.getResponse().getContentAsString());
@@ -196,7 +198,7 @@ class AggregationApiTests {
 
     @Test
     void rejectsAWindowBeforeTheEpoch() throws Exception {
-        MvcResult result = mockMvc.perform(get("/measurements/aggregate?from=1969-12-31&to=1970-01-01"))
+        MvcResult result = mockMvc.perform(get("/measurements?from=1969-12-31&to=1970-01-01"))
                 .andExpect(status().isBadRequest())
                 .andReturn();
         assertEquals("the date window must start on or after 1970-01-01",
@@ -205,7 +207,7 @@ class AggregationApiTests {
 
     @Test
     void rejectsAWindowLongerThanThirtyDays() throws Exception {
-        MvcResult result = mockMvc.perform(get("/measurements/aggregate?from=" + TODAY.minusDays(30)
+        MvcResult result = mockMvc.perform(get("/measurements?from=" + TODAY.minusDays(30)
                         + "&to=" + TODAY))
                 .andExpect(status().isBadRequest())
                 .andReturn();
@@ -221,7 +223,7 @@ class AggregationApiTests {
         jdbc.update("INSERT INTO measurement (recorded_at, sensor_id, measurement_value, of) VALUES (?, 99, 5.0, 'Smog')",
                 OffsetDateTime.ofInstant(ancient, ZoneOffset.UTC));
 
-        MvcResult result = mockMvc.perform(get("/measurements/aggregate?from=1999-12-31&to=2000-01-02"))
+        MvcResult result = mockMvc.perform(get("/measurements?from=1999-12-31&to=2000-01-02&aggregation=average"))
                 .andExpect(status().isInternalServerError())
                 .andReturn();
         JsonNode problem = JSON.readTree(result.getResponse().getContentAsString());
@@ -234,9 +236,43 @@ class AggregationApiTests {
     }
 
     private JsonNode aggregate(String query) throws Exception {
-        MvcResult result = mockMvc.perform(get("/measurements/aggregate?" + query))
+        MvcResult result = mockMvc.perform(get("/measurements?" + query))
                 .andExpect(status().isOk())
                 .andReturn();
         return JSON.readTree(result.getResponse().getContentAsString());
+    }
+
+    @Test
+    void listsTheReadingsThemselvesWhenNoStatisticIsAskedFor() throws Exception {
+        Instant at = Instant.now().minus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MILLIS);
+        mockMvc.perform(post("/measurements").contentType(APPLICATION_JSON)
+                        .content("""
+                                {"sensor":603,"type":"humidity","value":42.5,"recorded_at":"%s"}""".formatted(at)))
+                .andExpect(status().isCreated());
+        LocalDate day = at.atZone(ZoneOffset.UTC).toLocalDate();
+
+        JsonNode body = aggregate("sensor=603&type=humidity&from=" + day + "&to=" + day);
+
+        // the reading itself, in the POST vocabulary, not an aggregate over it
+        assertEquals(day.toString(), body.get("from").asString());
+        JsonNode results = body.get("results");
+        assertEquals(1, results.size(), body.toString());
+        JsonNode row = results.get(0);
+        assertEquals(603, row.get("sensor").asInt());
+        assertEquals("humidity", row.get("type").asString());
+        assertEquals(42.5, row.get("value").asDouble(), 1e-9);
+        assertEquals(at.toString(), row.get("recorded_at").asString());
+        assertTrue(row.get("statistic") == null, "a reading has no statistic: " + row);
+    }
+
+    @Test
+    void listsTheReadingsOfEverySensorWhenNoFilterIsGiven() throws Exception {
+        JsonNode body = aggregate("");
+
+        assertTrue(body.get("results").size() > 0, body.toString());
+        body.get("results").forEach(row -> {
+            assertEquals(false, row.get("sensor") == null, row.toString());
+            assertEquals(false, row.get("recorded_at") == null, row.toString());
+        });
     }
 }

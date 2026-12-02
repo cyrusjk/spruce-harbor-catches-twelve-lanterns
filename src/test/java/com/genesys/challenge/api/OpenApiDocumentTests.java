@@ -65,7 +65,7 @@ class OpenApiDocumentTests {
 
     /** A repeatable parameter declares its allowed values on the items, not on the array. */
     private static JsonNode parameter(JsonNode document, String name) {
-        for (JsonNode parameter : document.get("paths").get("/measurements/aggregate").get("get").get("parameters")) {
+        for (JsonNode parameter : document.get("paths").get("/measurements").get("get").get("parameters")) {
             if (name.equals(parameter.get("name").asString())) {
                 return parameter.get("schema").get("items");
             }

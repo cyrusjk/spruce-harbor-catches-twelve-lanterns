@@ -4,6 +4,7 @@ import com.genesys.challenge.model.Measurement;
 import com.genesys.challenge.store.Aggregation;
 import com.genesys.challenge.store.MetricAggregate;
 import com.genesys.challenge.store.Store;
+import com.genesys.challenge.store.StoredMeasurement;
 import com.genesys.challenge.store.StoreProperties;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
@@ -136,15 +137,7 @@ public class H2Store implements Store {
                 .append("(measurement_value) AS agg_value FROM measurement")
                 .append(" WHERE recorded_at >= ? AND recorded_at < ?");
         List<Object> args = new ArrayList<>(List.of(utc(start), utc(end)));
-
-        if (!sensor_ids.isEmpty()) {
-            sql.append(" AND sensor_id IN (").append("?,".repeat(sensor_ids.size() - 1)).append("?)");
-            args.addAll(sensor_ids);
-        }
-        if (!metrics.isEmpty()) {
-            sql.append(" AND of IN (").append("?,".repeat(metrics.size() - 1)).append("?)");
-            args.addAll(metrics);
-        }
+        appendFilters(sql, args, sensor_ids, metrics);
 
         sql.append(" GROUP BY sensor_id, of ORDER BY sensor_id, of");
 
@@ -155,6 +148,43 @@ public class H2Store implements Store {
                     args.toArray());
         } catch (DataAccessException e) {
             throw storeFailure(e, "aggregate " + aggregation + " over " + start + " to " + end);
+        }
+    }
+
+    @Override
+    public List<StoredMeasurement> find(Collection<Integer> sensor_ids, Collection<String> metrics,
+                                        Instant start, Instant end) {
+
+        // the same half-open window and filters as aggregate(): a reading on a boundary belongs to the
+        // window that starts there
+        StringBuilder sql = new StringBuilder(
+                "SELECT recorded_at, sensor_id, measurement_value, of FROM measurement"
+                        + " WHERE recorded_at >= ? AND recorded_at < ?");
+        List<Object> args = new ArrayList<>(List.of(utc(start), utc(end)));
+        appendFilters(sql, args, sensor_ids, metrics);
+        sql.append(" ORDER BY recorded_at, sensor_id, of");
+
+        try {
+            return jdbc.query(sql.toString(),
+                    (rs, i) -> new StoredMeasurement(
+                            rs.getObject("recorded_at", OffsetDateTime.class).toInstant(),
+                            rs.getInt("sensor_id"), rs.getBigDecimal("measurement_value"), rs.getString("of")),
+                    args.toArray());
+        } catch (DataAccessException e) {
+            throw storeFailure(e, "readings over " + start + " to " + end);
+        }
+    }
+
+    /** An empty list is "every one", which the store expresses as no predicate at all. */
+    private static void appendFilters(StringBuilder sql, List<Object> args,
+                                      Collection<Integer> sensor_ids, Collection<String> metrics) {
+        if (!sensor_ids.isEmpty()) {
+            sql.append(" AND sensor_id IN (").append("?,".repeat(sensor_ids.size() - 1)).append("?)");
+            args.addAll(sensor_ids);
+        }
+        if (!metrics.isEmpty()) {
+            sql.append(" AND of IN (").append("?,".repeat(metrics.size() - 1)).append("?)");
+            args.addAll(metrics);
         }
     }
 

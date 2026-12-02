@@ -151,7 +151,7 @@ class MeasurementHttpIntegrationTests {
 
     @Test
     void rejectsAMethodTheEndpointDoesNotServe() {
-        Reply response = ApiCalls.get(port, "/measurements");
+        Reply response = ApiCalls.send(port, "DELETE", "/measurements", null, java.util.Map.of());
 
         assertEquals(405, response.status(), response.body());
         assertEquals("urn:problem-type:method-not-allowed", response.json().get("type").asString());
@@ -164,7 +164,7 @@ class MeasurementHttpIntegrationTests {
         Instant at = day.atStartOfDay(ZoneOffset.UTC).toInstant().plusSeconds(5);
         assertEquals(201, ApiCalls.postJson(port, reading(92, "clouds", "60", at)).status());
 
-        Reply response = ApiCalls.get(port, "/measurements/aggregate?sensor=92&type=clouds&from="
+        Reply response = ApiCalls.get(port, "/measurements?sensor=92&type=clouds&from="
                 + day + "&to=" + day);
 
         assertEquals(200, response.status(), response.body());

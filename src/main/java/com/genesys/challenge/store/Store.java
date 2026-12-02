@@ -112,4 +112,16 @@ public interface Store {
      */
     List<MetricAggregate> aggregate(Collection<Integer> sensor_ids, Collection<String> metrics,
                                     Instant start, Instant end, Collection<Aggregation> aggregations);
+
+    /**
+     * Return the readings in [start, end), oldest first, in a stable order within an instant. Apply the
+     * window half-open, as {@link #aggregate} does. Treat an empty sensor list as every sensor and an
+     * empty type list as every type. Return the metric as the text the store keeps in its column.
+     *
+     * @throws CorruptDataException when a stored value cannot be read as what it claims to be
+     * @throws FailureException     when the store cannot answer for a reason no retry will fix
+     * @throws TransientException   when the store cannot be reached; the same call may succeed
+     */
+    List<StoredMeasurement> find(Collection<Integer> sensor_ids, Collection<String> metrics,
+                                 Instant start, Instant end);
 }

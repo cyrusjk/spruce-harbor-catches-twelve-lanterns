@@ -35,7 +35,6 @@ class OpenApiHttpIntegrationTests {
 
         assertTrue(document.get("openapi").asString().startsWith("3."), document.get("openapi").toString());
         assertTrue(document.get("paths").has("/measurements"), document.get("paths").toString());
-        assertTrue(document.get("paths").has("/measurements/aggregate"), document.get("paths").toString());
     }
 
     @Test

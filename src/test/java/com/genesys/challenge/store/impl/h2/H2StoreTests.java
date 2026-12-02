@@ -4,6 +4,7 @@ import com.genesys.challenge.api.InputMeasurement;
 import com.genesys.challenge.model.Measurement;
 import com.genesys.challenge.store.MetricAggregate;
 import com.genesys.challenge.store.Store;
+import com.genesys.challenge.store.StoredMeasurement;
 import com.genesys.challenge.store.Aggregation;
 import com.genesys.challenge.store.StoreProperties;
 import org.junit.jupiter.api.Test;
@@ -147,6 +148,43 @@ class H2StoreTests {
         List<MetricAggregate> rows = store.aggregate(List.of(1), List.of("temperature"), AT.minusSeconds(1),
                 AT.plusSeconds(1), List.of(Aggregation.Maximum));
         assertValue("100.000001", rows.get(0).value());
+    }
+
+    @Test
+    void returnsTheReadingsInTheWindowOldestFirst() {
+        H2Store store = seeded();
+        List<StoredMeasurement> readings = store.find(List.of(1), List.of("temperature"),
+                AT.minusSeconds(3600), AT.plusSeconds(3600));
+
+        assertEquals(List.of("10.8", "11.2", "12.1"),
+                readings.stream().map(row -> row.value().stripTrailingZeros().toPlainString()).toList());
+        assertTrue(readings.stream().allMatch(row -> row.sensor_id() == 1
+                && "temperature".equals(row.metric())), readings.toString());
+        // the same half-open window as aggregate(): [AT, AT) holds nothing
+        assertTrue(store.find(List.of(), List.of(), AT, AT).isEmpty());
+    }
+
+    @Test
+    void returnsTheStoredMetricTextForReadingsWithoutNamingIt() {
+        JdbcTemplate jdbc = jdbc();
+        H2Store store = store(jdbc, props(true, SCHEMA, false, null));
+        jdbc.update("INSERT INTO measurement (recorded_at, sensor_id, measurement_value, of) "
+                + "VALUES (?, 1, 5.0, 'Smog')", OffsetDateTime.ofInstant(AT, ZoneOffset.UTC));
+
+        List<StoredMeasurement> readings = store.find(List.of(), List.of(), AT.minusSeconds(1), AT.plusSeconds(1));
+
+        assertEquals(List.of("Smog"), readings.stream().map(StoredMeasurement::metric).toList());
+    }
+
+    @Test
+    void reportsAFailedReadAsAPermanentStoreFailure() {
+        JdbcTemplate jdbc = jdbc();
+        H2Store store = store(jdbc, props(true, SCHEMA, false, null));
+        jdbc.execute("DROP TABLE measurement");
+
+        Store.FailureException broken = assertThrows(Store.FailureException.class,
+                () -> store.find(List.of(), List.of(), AT, AT.plusSeconds(60)));
+        assertTrue(broken.getMessage().startsWith("readings over "), broken.getMessage());
     }
 
     @Test

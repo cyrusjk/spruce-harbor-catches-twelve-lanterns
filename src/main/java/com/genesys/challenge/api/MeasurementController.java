@@ -6,12 +6,15 @@ import com.genesys.challenge.store.MetricAggregate;
 import com.genesys.challenge.store.Store;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -98,24 +101,24 @@ public class MeasurementController {
     }
 
     /**
-     * Aggregates the requested statistics per (sensor, type) over the days the caller names, and
-     * reports the days it used. Omitted sensor/type mean "all". Both bounds are dates, and both days
-     * are covered in full; the window is 1 to 30 days counting both ends. With neither date the
+     * The collection itself: the readings the query selects, or — when the caller names a statistic —
+     * one aggregate per (sensor, type). Omitted sensor/type mean "all". Both bounds are dates, and both
+     * days are covered in full; the window is 1 to 30 days counting both ends. With neither date the
      * answer covers the day of the newest reading — the latest data. One date alone is refused: the
      * other end is undefined, so there is no answer to give.
      */
-    @Operation(summary = "Aggregate measurements by sensor and metric",
+    @Operation(summary = "List measurements, or aggregate them by sensor and metric",
             description = """
                     A query defines four things, each with the answer the requirement asks for:
                     sensor: one or more ids, or all. Omit it, or send it with no value, for every sensor.
                     type: the metrics to include, such as temperature and humidity. Omit for every metric.
-                    aggregation: the statistic for the metric, min, max, sum or average. Average when not
-                    given.
+                    aggregation: the statistic for the metric, min, max, sum or average. Omit it and the
+                    readings themselves are returned; send it and one row per (sensor, metric, statistic)
+                    is returned instead.
                     from and to: a date range between one day and one month, both days included in full.
                     With neither date the latest data is queried, which is the day of the newest reading.
-                    Returns one row per (sensor, metric, statistic) with readings in that range, plus the
-                    range the answer covers, so a caller who sent neither date can see what was used. A
-                    pair with no readings is absent rather than reported as zero.
+                    Returns the range the answer covers, so a caller who sent neither date can see what
+                    was used, plus either the readings or the statistics.
                     Dates, not times: from and to are whole days such as 2026-11-30, and both are included
                     in full, so to covers its day through 23:59:59.999. Days are UTC days: a reading at
                     2026-11-30T23:00:00+02:00 falls on 2026-11-30 in UTC only once that local day has passed.
@@ -126,8 +129,10 @@ public class MeasurementController {
                     sum over a rate such as precipitation is arithmetically valid but is not an
                     accumulation over the range.""")
     @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "The window used, and one row per "
-                    + "(sensor, metric, statistic) with data"),
+            @ApiResponse(responseCode = "200", description = "The window used, and either the readings in "
+                    + "it or one row per (sensor, metric, statistic) with data",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(oneOf = {MeasurementsResponse.class, AggregateResponse.class}))),
             @ApiResponse(responseCode = "400", description = "A parameter this query does not take, a "
                     + "type that is not a metric name, a statistic that is not min, max, sum or average, an "
                     + "empty value for 'type' or 'aggregation', a date that is not a date or carries a time "
@@ -136,17 +141,17 @@ public class MeasurementController {
                     + "failure inside the store"),
             @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
                     + "answer; the same request may succeed if retried")})
-    @GetMapping("/aggregate")
-    public AggregateResponse aggregate(
+    @GetMapping
+    public Object measurements(
             @Parameter(description = "One or more sensor ids, or all: omit it, or send 'sensor=' with "
                     + "no value, to include every sensor. Repeat for several.")
             @RequestParam(name = "sensor", required = false) List<Integer> sensor,
             @Parameter(description = "The metrics to include, by name such as temperature and "
                     + "humidity; omit for every metric. Repeat for several.")
             @RequestParam(name = "type", required = false) List<String> metric,
-            @Parameter(description = "The statistic for the metric: min, max, sum or average. Average "
-                    + "when not given; repeat for several.")
-            @RequestParam(name = "aggregation", required = false, defaultValue = "average") List<String> aggregation,
+            @Parameter(description = "The statistic for the metric: min, max, sum or average. Omit it to "
+                    + "list the readings themselves; repeat for several.")
+            @RequestParam(name = "aggregation", required = false) List<String> aggregation,
             @Parameter(description = "First UTC day of the range, included in full: a date such as "
                     + "2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the latest data.")
             @RequestParam(name = "from", required = false)
@@ -170,11 +175,22 @@ public class MeasurementController {
                 : window(from, to);
 
         // 'sensor=' with no value binds as a list holding null, and no ids means all sensors
+        List<Integer> sensors = null == sensor ? List.of()
+                : sensor.stream().filter(id -> null != id).toList();
+        List<String> metrics = null == metric ? List.of()
+                : metric.stream().map(MeasurementController::asOf).map(of -> of.label).toList();
+
+        // no statistic asked for: the collection answers with its own members, not with a projection of them
+        if (null == aggregation) {
+            return new MeasurementsResponse(window.from(), window.to(),
+                    store.find(sensors, metrics, window.start(), window.end()).stream()
+                            .map(row -> new MeasurementResult(row.sensor_id(), named(row.metric()),
+                                    row.value(), row.recorded_at()))
+                            .toList());
+        }
+
         List<MetricAggregate> rows = store.aggregate(
-                null == sensor ? List.of() : sensor.stream().filter(id -> null != id).toList(),
-                null == metric ? List.of() : metric.stream().map(MeasurementController::asOf)
-                        .map(of -> of.label).toList(),
-                window.start(), window.end(), statistics(aggregation));
+                sensors, metrics, window.start(), window.end(), statistics(aggregation));
 
         return new AggregateResponse(window.from(), window.to(), rows.stream()
                 .map(row -> new AggregateResult(row.sensor_id(), named(row.metric()),
@@ -245,7 +261,7 @@ public class MeasurementController {
      */
     private static final List<Map.Entry<String, String>> BLANK_REJECTIONS = List.of(
             Map.entry("type", "omit it to mean every metric"),
-            Map.entry("aggregation", "omit it for the average"));
+            Map.entry("aggregation", "omit it to list the readings themselves"));
 
     private static void requireNoBlankValues(HttpServletRequest request) {
         for (Map.Entry<String, String> parameter : BLANK_REJECTIONS) {

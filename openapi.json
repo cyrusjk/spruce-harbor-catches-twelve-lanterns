@@ -7,6 +7,113 @@
   },
   "paths" : {
     "/measurements" : {
+      "get" : {
+        "tags" : [ "measurement-controller" ],
+        "summary" : "List measurements, or aggregate them by sensor and metric",
+        "description" : "A query defines four things, each with the answer the requirement asks for:\nsensor: one or more ids, or all. Omit it, or send it with no value, for every sensor.\ntype: the metrics to include, such as temperature and humidity. Omit for every metric.\naggregation: the statistic for the metric, min, max, sum or average. Omit it and the\nreadings themselves are returned; send it and one row per (sensor, metric, statistic)\nis returned instead.\nfrom and to: a date range between one day and one month, both days included in full.\nWith neither date the latest data is queried, which is the day of the newest reading.\nReturns the range the answer covers, so a caller who sent neither date can see what\nwas used, plus either the readings or the statistics.\nDates, not times: from and to are whole days such as 2026-11-30, and both are included\nin full, so to covers its day through 23:59:59.999. Days are UTC days: a reading at\n2026-11-30T23:00:00+02:00 falls on 2026-11-30 in UTC only once that local day has passed.\nA range is both dates or neither: one date alone leaves the other end undefined and is\nrefused.\nStatistics are over readings, not over time: the reporting interval is unknown, so an\naverage is the mean of the stored values and a sum adds readings, not elapsed time. A\nsum over a rate such as precipitation is arithmetically valid but is not an\naccumulation over the range.",
+        "operationId" : "measurements",
+        "parameters" : [ {
+          "name" : "sensor",
+          "in" : "query",
+          "description" : "One or more sensor ids, or all: omit it, or send 'sensor=' with no value, to include every sensor. Repeat for several.",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "integer",
+              "format" : "int32"
+            }
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "description" : "The metrics to include, by name such as temperature and humidity; omit for every metric. Repeat for several.",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "enum" : [ "temperature", "pressure", "humidity", "wind_speed", "wind_direction", "precipitation", "clouds", "visibility" ]
+            }
+          }
+        }, {
+          "name" : "aggregation",
+          "in" : "query",
+          "description" : "The statistic for the metric: min, max, sum or average. Omit it to list the readings themselves; repeat for several.",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "enum" : [ "min", "max", "sum", "average" ]
+            }
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "description" : "First UTC day of the range, included in full: a date such as 2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the latest data.",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "description" : "Last UTC day of the range, included in full through 23:59:59.999: a date, not a time. Send it with 'from'; send neither, or both blank, for the latest data.",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "The window used, and either the readings in it or one row per (sensor, metric, statistic) with data",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "oneOf" : [ {
+                    "$ref" : "#/components/schemas/MeasurementsResponse"
+                  }, {
+                    "$ref" : "#/components/schemas/AggregateResponse"
+                  } ]
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "A parameter this query does not take, a type that is not a metric name, a statistic that is not min, max, sum or average, an empty value for 'type' or 'aggregation', a date that is not a date or carries a time of day, only one of 'from' and 'to', 'to' before 'from', or a range outside 1 to 30 days",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "500" : {
+            "description" : "A stored value this build cannot read, or a failure inside the store",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "The store is momentarily unable to answer; the same request may succeed if retried",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          }
+        }
+      },
       "post" : {
         "tags" : [ "measurement-controller" ],
         "summary" : "Record one measurement",
@@ -95,112 +202,6 @@
           }
         }
       }
-    },
-    "/measurements/aggregate" : {
-      "get" : {
-        "tags" : [ "measurement-controller" ],
-        "summary" : "Aggregate measurements by sensor and metric",
-        "description" : "A query defines four things, each with the answer the requirement asks for:\nsensor: one or more ids, or all. Omit it, or send it with no value, for every sensor.\ntype: the metrics to include, such as temperature and humidity. Omit for every metric.\naggregation: the statistic for the metric, min, max, sum or average. Average when not\ngiven.\nfrom and to: a date range between one day and one month, both days included in full.\nWith neither date the latest data is queried, which is the day of the newest reading.\nReturns one row per (sensor, metric, statistic) with readings in that range, plus the\nrange the answer covers, so a caller who sent neither date can see what was used. A\npair with no readings is absent rather than reported as zero.\nDates, not times: from and to are whole days such as 2026-11-30, and both are included\nin full, so to covers its day through 23:59:59.999. Days are UTC days: a reading at\n2026-11-30T23:00:00+02:00 falls on 2026-11-30 in UTC only once that local day has passed.\nA range is both dates or neither: one date alone leaves the other end undefined and is\nrefused.\nStatistics are over readings, not over time: the reporting interval is unknown, so an\naverage is the mean of the stored values and a sum adds readings, not elapsed time. A\nsum over a rate such as precipitation is arithmetically valid but is not an\naccumulation over the range.",
-        "operationId" : "aggregate",
-        "parameters" : [ {
-          "name" : "sensor",
-          "in" : "query",
-          "description" : "One or more sensor ids, or all: omit it, or send 'sensor=' with no value, to include every sensor. Repeat for several.",
-          "required" : false,
-          "schema" : {
-            "type" : "array",
-            "items" : {
-              "type" : "integer",
-              "format" : "int32"
-            }
-          }
-        }, {
-          "name" : "type",
-          "in" : "query",
-          "description" : "The metrics to include, by name such as temperature and humidity; omit for every metric. Repeat for several.",
-          "required" : false,
-          "schema" : {
-            "type" : "array",
-            "items" : {
-              "type" : "string",
-              "enum" : [ "temperature", "pressure", "humidity", "wind_speed", "wind_direction", "precipitation", "clouds", "visibility" ]
-            }
-          }
-        }, {
-          "name" : "aggregation",
-          "in" : "query",
-          "description" : "The statistic for the metric: min, max, sum or average. Average when not given; repeat for several.",
-          "required" : false,
-          "schema" : {
-            "type" : "array",
-            "default" : [ "average" ],
-            "items" : {
-              "type" : "string",
-              "enum" : [ "min", "max", "sum", "average" ]
-            }
-          }
-        }, {
-          "name" : "from",
-          "in" : "query",
-          "description" : "First UTC day of the range, included in full: a date such as 2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the latest data.",
-          "required" : false,
-          "schema" : {
-            "type" : "string",
-            "format" : "date"
-          }
-        }, {
-          "name" : "to",
-          "in" : "query",
-          "description" : "Last UTC day of the range, included in full through 23:59:59.999: a date, not a time. Send it with 'from'; send neither, or both blank, for the latest data.",
-          "required" : false,
-          "schema" : {
-            "type" : "string",
-            "format" : "date"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "The window used, and one row per (sensor, metric, statistic) with data",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/AggregateResponse"
-                }
-              }
-            }
-          },
-          "400" : {
-            "description" : "A parameter this query does not take, a type that is not a metric name, a statistic that is not min, max, sum or average, an empty value for 'type' or 'aggregation', a date that is not a date or carries a time of day, only one of 'from' and 'to', 'to' before 'from', or a range outside 1 to 30 days",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/AggregateResponse"
-                }
-              }
-            }
-          },
-          "500" : {
-            "description" : "A stored value this build cannot read, or a failure inside the store",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/AggregateResponse"
-                }
-              }
-            }
-          },
-          "503" : {
-            "description" : "The store is momentarily unable to answer; the same request may succeed if retried",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/AggregateResponse"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components" : {
@@ -229,6 +230,50 @@
           }
         },
         "required" : [ "recorded_at", "sensor", "type", "value" ]
+      },
+      "MeasurementResult" : {
+        "type" : "object",
+        "properties" : {
+          "sensor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Sensor that took the reading"
+          },
+          "type" : {
+            "type" : "string",
+            "description" : "Metric name",
+            "enum" : [ "temperature", "pressure", "humidity", "wind_speed", "wind_direction", "precipitation", "clouds", "visibility" ]
+          },
+          "value" : {
+            "type" : "number",
+            "description" : "Value in the metric's own unit"
+          },
+          "recorded_at" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "When the reading was taken"
+          }
+        },
+        "required" : [ "recorded_at", "sensor", "type", "value" ]
+      },
+      "MeasurementsResponse" : {
+        "type" : "object",
+        "properties" : {
+          "from" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "results" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/MeasurementResult"
+            }
+          }
+        }
       },
       "AggregateResponse" : {
         "type" : "object",

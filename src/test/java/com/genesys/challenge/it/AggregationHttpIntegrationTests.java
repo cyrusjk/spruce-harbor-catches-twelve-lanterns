@@ -30,14 +30,14 @@ class AggregationHttpIntegrationTests {
     private int port;
 
     private JsonNode get(String query) {
-        Reply response = ApiCalls.get(port, "/measurements/aggregate?" + query);
+        Reply response = ApiCalls.get(port, "/measurements?" + query);
         assertEquals(200, response.status(), response.body());
         return response.json();
     }
 
     @Test
     void answersForEverySeededSensorAndMetricWhenNoFilterIsGiven() {
-        JsonNode body = get("sensor=1&sensor=2&sensor=3");
+        JsonNode body = get("sensor=1&sensor=2&sensor=3&aggregation=average");
 
         Set<String> pairs = new LinkedHashSet<>();
         body.get("results").forEach(row -> pairs.add(row.get("sensor").asInt() + "|" + row.get("metric").asString()));
@@ -53,7 +53,7 @@ class AggregationHttpIntegrationTests {
 
     @Test
     void filtersToOneSensorAndOneMetric() {
-        JsonNode body = get("sensor=1&type=temperature");
+        JsonNode body = get("sensor=1&type=temperature&aggregation=average");
 
         assertEquals(1, body.get("results").size(), body.toString());
         JsonNode row = body.get("results").get(0);
@@ -77,12 +77,18 @@ class AggregationHttpIntegrationTests {
 
     @Test
     void matchesTheTypeLabelRegardlessOfCase() {
-        assertEquals(1, get("sensor=1&type=TEMPERATURE").get("results").size());
+        assertEquals(1, get("sensor=1&type=TEMPERATURE&aggregation=average").get("results").size());
+
+        // no statistic: the readings themselves, still filtered by the label, ignoring case
+        JsonNode readings = get("sensor=1&type=TEMPERATURE&from=" + TODAY + "&to=" + TODAY);
+        assertTrue(readings.get("results").size() > 0, readings.toString());
+        readings.get("results").forEach(row -> assertEquals("temperature", row.get("type").asString()));
     }
 
     @Test
     void answersAnEmptyListForAWindowCoveringNoReadings() {
-        JsonNode body = get("from=" + TODAY.minusDays(120) + "&to=" + TODAY.minusDays(119));
+        JsonNode body = get("from=" + TODAY.minusDays(120) + "&to=" + TODAY.minusDays(119)
+                + "&aggregation=average");
 
         assertEquals(0, body.get("results").size(), body.toString());
         assertEquals(TODAY.minusDays(120).toString(), body.get("from").asString());
@@ -109,15 +115,18 @@ class AggregationHttpIntegrationTests {
                         ? row.get("value").asDouble() == 40.0
                         : row.get("value").asDouble() == 60.0, row.toString()));
 
-        JsonNode nextDay = get("sensor=93&from=" + day.plusDays(1) + "&to=" + day.plusDays(1));
+        JsonNode nextDay = get("sensor=93&from=" + day.plusDays(1) + "&to=" + day.plusDays(1)
+                + "&aggregation=max");
         assertEquals(1, nextDay.get("results").size(), nextDay.toString());
         assertEquals(80.0, nextDay.get("results").get(0).get("value").asDouble(), 1e-9);
     }
 
     @Test
     void treatsAnEmptySensorListAsAllSensors() {
-        Reply empty = ApiCalls.get(port, "/measurements/aggregate?sensor=&from=" + TODAY + "&to=" + TODAY);
-        Reply omitted = ApiCalls.get(port, "/measurements/aggregate?from=" + TODAY + "&to=" + TODAY);
+        Reply empty = ApiCalls.get(port, "/measurements?sensor=&from=" + TODAY + "&to=" + TODAY
+                + "&aggregation=average");
+        Reply omitted = ApiCalls.get(port, "/measurements?from=" + TODAY + "&to=" + TODAY
+                + "&aggregation=average");
 
         assertEquals(200, empty.status(), empty.body());
         assertEquals(omitted.json().get("results"), empty.json().get("results"),
@@ -126,19 +135,19 @@ class AggregationHttpIntegrationTests {
 
     @Test
     void rejectsAWindowWithOnlyOneBound() {
-        Reply onlyEnd = ApiCalls.get(port, "/measurements/aggregate?to=" + TODAY);
+        Reply onlyEnd = ApiCalls.get(port, "/measurements?to=" + TODAY);
         assertEquals(400, onlyEnd.status(), onlyEnd.body());
         assertEquals("urn:problem-type:invalid-value", onlyEnd.json().get("type").asString());
         assertTrue(onlyEnd.json().get("detail").asString().contains("no defined start"), onlyEnd.body());
 
-        Reply onlyStart = ApiCalls.get(port, "/measurements/aggregate?from=" + TODAY);
+        Reply onlyStart = ApiCalls.get(port, "/measurements?from=" + TODAY);
         assertEquals(400, onlyStart.status(), onlyStart.body());
         assertTrue(onlyStart.json().get("detail").asString().contains("no defined end"), onlyStart.body());
     }
 
     @Test
     void rejectsAWindowLongerThanThirtyDays() {
-        Reply response = ApiCalls.get(port, "/measurements/aggregate?from="
+        Reply response = ApiCalls.get(port, "/measurements?from="
                 + TODAY.minusDays(30) + "&to=" + TODAY);
 
         assertEquals(400, response.status(), response.body());
@@ -149,7 +158,7 @@ class AggregationHttpIntegrationTests {
     @Test
     void rejectsATimeOfDayInTheWindow() {
         Reply response = ApiCalls.get(port,
-                "/measurements/aggregate?from=2026-11-30T10:00:00Z&to=2026-12-01");
+                "/measurements?from=2026-11-30T10:00:00Z&to=2026-12-01");
 
         assertEquals(400, response.status(), response.body());
         assertEquals("urn:problem-type:invalid-parameter", response.json().get("type").asString());
@@ -159,7 +168,7 @@ class AggregationHttpIntegrationTests {
 
     @Test
     void rejectsAMetricNameTheApiDoesNotPublish() {
-        Reply response = ApiCalls.get(port, "/measurements/aggregate?type=wind");
+        Reply response = ApiCalls.get(port, "/measurements?type=wind");
 
         assertEquals(400, response.status(), response.body());
         String detail = response.json().get("detail").asString();

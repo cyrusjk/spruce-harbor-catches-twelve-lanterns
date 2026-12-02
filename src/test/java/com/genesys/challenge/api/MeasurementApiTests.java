@@ -143,7 +143,7 @@ class MeasurementApiTests {
     @Test
     void rejectsAWindowLongerThanThirtyDays() throws Exception {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        assertDetail(perform(get("/measurements/aggregate?from={f}&to={t}",
+        assertDetail(perform(get("/measurements?from={f}&to={t}",
                 today.minusDays(30), today), 400),
                 "the date window must span between 1 and 30 days, but covered 31");
     }
@@ -151,19 +151,19 @@ class MeasurementApiTests {
     @Test
     void rejectsABlankParameterValue() throws Exception {
         // blank is a client mistake, and each parameter says what omitting it would have meant
-        assertDetail(perform(get("/measurements/aggregate?type="), 400),
+        assertDetail(perform(get("/measurements?type="), 400),
                 "'type' has no value; omit it to mean every metric");
-        assertDetail(perform(get("/measurements/aggregate?aggregation="), 400),
-                "'aggregation' has no value; omit it for the average");
+        assertDetail(perform(get("/measurements?aggregation="), 400),
+                "'aggregation' has no value; omit it to list the readings themselves");
     }
 
     @Test
     void treatsBlankBoundsAsAbsent() throws Exception {
         // both blank is nobody sending them: the latest data, one day, and the answer says which
-        JsonNode body = perform(get("/measurements/aggregate?from=&to="), 200);
+        JsonNode body = perform(get("/measurements?from=&to="), 200);
         assertEquals(body.get("from").asString(), body.get("to").asString());
         // one blank on its own is still a bound without its partner
-        assertDetail(perform(get("/measurements/aggregate?from=&to=" + LocalDate.now(ZoneOffset.UTC)), 400),
+        assertDetail(perform(get("/measurements?from=&to=" + LocalDate.now(ZoneOffset.UTC)), 400),
                 "'to' was sent without 'from': the window has no defined start. Send both dates, "
                         + "or neither for the latest data.");
     }
@@ -171,14 +171,14 @@ class MeasurementApiTests {
     @Test
     void namesTheFirstBlankParameter() throws Exception {
         // both blank: 'type' is checked first, so the parameter reported does not depend on a map's order
-        assertDetail(perform(get("/measurements/aggregate?type=&aggregation="), 400),
+        assertDetail(perform(get("/measurements?type=&aggregation="), 400),
                 "'type' has no value; omit it to mean every metric");
     }
 
     @Test
     void rejectsAParameterTheQueryDoesNotTake() throws Exception {
         // an unknown body attribute is a 400; an unknown query parameter is the same mistake
-        JsonNode problem = perform(get("/measurements/aggregate?sensor=1&statistic=max"), 400);
+        JsonNode problem = perform(get("/measurements?sensor=1&statistic=max"), 400);
 
         assertEquals("'statistic' is not a parameter of this query; it takes sensor, type, "
                 + "aggregation, from, to", problem.get("detail").asString());
@@ -187,7 +187,7 @@ class MeasurementApiTests {
 
     @Test
     void rejectsAnUnknownAggregation() throws Exception {
-        assertDetail(perform(get("/measurements/aggregate?aggregation=median"), 400),
+        assertDetail(perform(get("/measurements?aggregation=median"), 400),
                 "unknown aggregation: median");
     }
 
@@ -246,7 +246,7 @@ class MeasurementApiTests {
 
     @Test
     void rejectsAnUnconvertibleParameter() throws Exception {
-        JsonNode problem = perform(get("/measurements/aggregate?sensor=abc"), 400);
+        JsonNode problem = perform(get("/measurements?sensor=abc"), 400);
         assertEquals("sensor", problem.get("parameter").asString());
         assertEquals("'sensor' must be whole numbers, but was 'abc'", problem.get("detail").asString());
         assertContract(problem, "invalid-parameter", false);

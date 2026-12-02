@@ -46,7 +46,7 @@ class EmptyStoreApiTests {
 
     @Test
     void answersForTodayWhenTheStoreHasNoReadings() throws Exception {
-        String body = mockMvc.perform(get("/measurements/aggregate"))
+        String body = mockMvc.perform(get("/measurements"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         JsonNode document = new ObjectMapper().readTree(body);
