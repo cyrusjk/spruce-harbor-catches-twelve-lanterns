@@ -101,9 +101,10 @@ One collection, two representations: without `aggregation` the response carries 
 window, and naming a statistic replaces them with one row per (sensor, metric, statistic). There is no
 separate `/aggregate` path, because a query that asks for no aggregate is still a query of this
 collection. The two shapes carry the same `from`/`to`/`results` envelope and are told apart by their
-rows (`type`/`value`/`recorded_at` versus `metric`/`statistic`/`value`), not by a discriminator field:
-the OpenAPI document publishes the `200` body as a `oneOf` of the two, because a `GET` path has one
-operation in the document and this resource answers with either shape.
+rows (`type`/`value`/`recorded_at` versus `metric`/`statistic`/`value`), not by a discriminator field.
+The endpoint is dispatched on whether `aggregation` was sent — one handler returns the readings, one
+returns the statistics — but OpenAPI carries one operation per path and method, so the document
+publishes a single `GET /measurements` whose `200` body is a `oneOf` of the two shapes.
 
 The bounds are dates, so a window is a whole number of days: `from` starts at `00:00:00.000` and `to`
 runs to the end of its own day, both in UTC. Both ends are included, so `from=2026-11-30&to=2026-12-01`
@@ -356,7 +357,7 @@ the web layer is what is under test, and a real port only where the container or
 Coverage is measured, not asserted: line 484 of 487 (99.4%), the three uncovered lines being `main()`
 and one `return null` in the error advice that no input reaches; branch 240 of 269 (89.2%), where the
 uncovered half of each pair is the side a request never takes. Mutation testing (`pitest`) rewrites
-the bytecode and checks the suite notices: **242 mutants, 242 killed**, with none surviving or left
+the bytecode and checks the suite notices: **240 mutants, 240 killed**, with none surviving or left
 uncovered. `.github/workflows/build.yml` runs the build on JDK 25 and fails if the regenerated
 `openapi.json` differs from the committed one.
 

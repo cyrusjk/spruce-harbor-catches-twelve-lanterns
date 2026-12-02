@@ -34,13 +34,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+/**
+ * The measurements collection: {@code POST} records one reading, {@code GET} answers with the readings
+ * the query selects, or — when the caller names a statistic — one aggregate per (sensor, metric).
+ * Omitted sensor/type mean "all". Both bounds are dates, and both days are covered in full; the window
+ * is 1 to 30 days counting both ends. With neither date the answer covers the day of the newest
+ * reading — the latest data. One date alone is refused: the other end is undefined, so there is no
+ * answer to give.
+ */
 @Slf4j
 @RestController
 @RequestMapping("/measurements")
 public class MeasurementController {
 
     /** Both bounds are whole days and both are included, so one day is the shortest window. */
-    private static final long SHORTEST_DAYS = 1;
     private static final long LONGEST_DAYS = 30;
 
     /** The epoch as a date: no reading predates it, so no window may start before it. */
@@ -52,7 +59,6 @@ public class MeasurementController {
 
     /** One date cannot say which end of a window it is: a repeated bound is two windows, not one. */
     private static final List<String> SINGLE_VALUED_PARAMETERS = List.of("from", "to");
-
 
     private final Store store;
     private final Clock clock;
@@ -109,14 +115,13 @@ public class MeasurementController {
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id));
     }
 
-    /**
-     * The collection itself: the readings the query selects, or — when the caller names a statistic —
-     * one aggregate per (sensor, type). Omitted sensor/type mean "all". Both bounds are dates, and both
-     * days are covered in full; the window is 1 to 30 days counting both ends. With neither date the
-     * answer covers the day of the newest reading — the latest data. One date alone is refused: the
-     * other end is undefined, so there is no answer to give.
+    /** The projection of the same collection: one row per (sensor, metric, statistic) with data in the
+     * window. This is the handler the document is generated from — it takes every query parameter, so
+     * the single published {@code GET /measurements} operation lists all five. The readings handler is
+     * hidden: OpenAPI has one operation per path and method, and both shapes are already published as
+     * the {@code oneOf} body here.
      */
-    @Operation(summary = "List measurements, or aggregate them by sensor and metric",
+    @Operation(operationId = "measurements", summary = "List measurements, or aggregate them by sensor and metric",
             description = """
                     A query defines four things, each with the answer the requirement asks for:
                     sensor: one or more ids, or all. Omit it, or send it with no value, for every sensor.
@@ -157,8 +162,8 @@ public class MeasurementController {
             @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
                     + "answer; the same request may succeed if retried",
                     content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
-    @GetMapping
-    public MeasurementQueryResult measurements(
+    @GetMapping(params = "aggregation")
+    public AggregateResponse aggregates(
             @Parameter(description = "One or more sensor ids, or all: omit it, or send 'sensor=' with "
                     + "no value, to include every sensor. Repeat for several.")
             @RequestParam(name = "sensor", required = false) List<Integer> sensor,
@@ -177,6 +182,46 @@ public class MeasurementController {
             @RequestParam(name = "to", required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             HttpServletRequest request) {
+
+        Query query = query(sensor, metric, from, to, request);
+
+        List<MetricAggregate> rows = store.aggregate(query.sensors(), query.metrics(),
+                query.window().start(), query.window().end(), statistics(aggregation));
+
+        return new AggregateResponse(query.window().from(), query.window().to(), rows.stream()
+                .map(row -> new AggregateResult(row.sensor_id(), named(row.metric()),
+                        row.aggregation().label, row.value()))
+                .toList());
+    }
+
+    @Operation(hidden = true)
+    @GetMapping(params = "!aggregation")
+    public MeasurementsResponse measurements(
+            @RequestParam(name = "sensor", required = false) List<Integer> sensor,
+            @RequestParam(name = "type", required = false) List<String> metric,
+            @RequestParam(name = "from", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(name = "to", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            HttpServletRequest request) {
+
+        Query query = query(sensor, metric, from, to, request);
+
+        return new MeasurementsResponse(query.window().from(), query.window().to(),
+                store.find(query.sensors(), query.metrics(), query.window().start(), query.window().end())
+                        .stream()
+                        .map(row -> new MeasurementResult(row.sensor_id(), named(row.metric()),
+                                row.value(), row.recorded_at()))
+                        .toList());
+    }
+
+    /**
+     * Everything both representations ask before they differ: the parameter checks, the sensors, the
+     * window and the metric names. One resolver, so a refusal cannot be fixed in one shape and left
+     * broken in the other.
+     */
+    private Query query(List<Integer> sensor, List<String> metric, LocalDate from, LocalDate to,
+                        HttpServletRequest request) {
 
         // a list of ids has no single value to test, and no ids means all sensors, which the
         // requirement asks for; a blank metric or statistic is a mistake, not a request for everything
@@ -211,22 +256,7 @@ public class MeasurementController {
         List<String> metrics = null == metric ? List.of()
                 : metric.stream().map(MeasurementController::asOf).map(of -> of.label).toList();
 
-        // no statistic asked for: the collection answers with its own members, not with a projection of them
-        if (null == aggregation) {
-            return new MeasurementsResponse(window.from(), window.to(),
-                    store.find(sensors, metrics, window.start(), window.end()).stream()
-                            .map(row -> new MeasurementResult(row.sensor_id(), named(row.metric()),
-                                    row.value(), row.recorded_at()))
-                            .toList());
-        }
-
-        List<MetricAggregate> rows = store.aggregate(
-                sensors, metrics, window.start(), window.end(), statistics(aggregation));
-
-        return new AggregateResponse(window.from(), window.to(), rows.stream()
-                .map(row -> new AggregateResult(row.sensor_id(), named(row.metric()),
-                        row.aggregation().label, row.value()))
-                .toList());
+        return new Query(sensors, metrics, window);
     }
 
     /**
@@ -257,7 +287,8 @@ public class MeasurementController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "to must be on or after from");
         }
         long days = ChronoUnit.DAYS.between(from, to) + 1;
-        if (days < SHORTEST_DAYS || days > LONGEST_DAYS) {
+        // to before from is already refused, so days is at least one: only the upper bound can fail
+        if (days > LONGEST_DAYS) {
             log.warn("rejected date window {} to {}: {} days, allowed 1 to 30", from, to, days);
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "the date window must span between 1 and 30 days, but covered " + days);
@@ -286,28 +317,23 @@ public class MeasurementController {
      * A blank value for a name or a statistic is a client mistake, not a request for everything, so each
      * parameter says what omitting it would have meant. Sensor ids are not checked here: their empty form
      * means all, which is what the requirement asks for, and a list of ids has no single value to test.
-     * <p>
-     * A list and not a map, ordered by this declaration: a request sending both blank always hears about
-     * the same one, where a map's iteration order would decide it afresh on every run.
      */
-    private static final List<Map.Entry<String, String>> BLANK_REJECTIONS = List.of(
-            Map.entry("type", "omit it to mean every metric"),
-            Map.entry("aggregation", "omit it to list the readings themselves"));
-
     private static void requireNoBlankValues(HttpServletRequest request) {
-        for (Map.Entry<String, String> parameter : BLANK_REJECTIONS) {
-            String name = parameter.getKey();
-            String[] values = request.getParameterValues(name);
-            if (null == values) {
-                continue;
-            }
-            // the container never yields a null element, only empty strings
-            for (String value : values) {
-                if (value.isBlank()) {
-                    log.warn("rejected query parameter '{}': sent with no value", name);
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                            "'" + name + "' has no value; " + parameter.getValue());
-                }
+        requireNotBlank(request, "type", "omit it to mean every metric");
+        requireNotBlank(request, "aggregation", "omit it to list the readings themselves");
+    }
+
+    private static void requireNotBlank(HttpServletRequest request, String name, String ifOmitted) {
+        String[] values = request.getParameterValues(name);
+        if (null == values) {
+            return;
+        }
+        // the container never yields a null element, only empty strings
+        for (String value : values) {
+            if (value.isBlank()) {
+                log.warn("rejected query parameter '{}': sent with no value", name);
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "'" + name + "' has no value; " + ifOmitted);
             }
         }
     }
@@ -375,6 +401,13 @@ public class MeasurementController {
 
     private static List<Aggregation> statistics(List<String> names) {
         return names.stream().map(MeasurementController::statistic).distinct().toList();
+    }
+
+    /**
+     * What both representations read the same way: the sensors and metric names to filter on, already
+     * normalised to the labels the store keeps, and the window resolved to instants.
+     */
+    record Query(List<Integer> sensors, List<String> metrics, Window window) {
     }
 
     /**

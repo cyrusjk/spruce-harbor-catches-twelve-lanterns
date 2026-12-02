@@ -156,13 +156,10 @@ class RequestErrorHandler extends ResponseEntityExceptionHandler {
             return "'" + name + "' must be " + expected + qualifier + ", such as " + example + was;
         }
         // the parts of a date form a date shape but not a day that exists: 2026-02-31 resolves to no
-        // instant, and the calendar, not the format, is what refused it. Only a date parameter can
-        // fail this way; an instant that parses is either real or a format error above.
-        if (cause instanceof DateTimeException) {
-            if (date && value instanceof String sent) {
-                return "'" + name + "' is not a real date: " + sent + " does not exist" + monthLength(sent);
-            }
-            return "'" + name + "' has a value this parameter cannot take";
+        // instant, and the calendar, not the format, is what refused it. Any other date failure has no
+        // better description than the generic one below.
+        if (cause instanceof DateTimeException && date && value instanceof String sent) {
+            return "'" + name + "' is not a real date: " + sent + " does not exist" + monthLength(sent);
         }
         if (cause instanceof NumberFormatException) {
             return "'" + name + "' must be " + (many ? "whole numbers" : "a whole number") + was;
@@ -248,13 +245,16 @@ class RequestErrorHandler extends ResponseEntityExceptionHandler {
     /** The same, under a class narrower than the status: an unknown attribute is a 400, but not one of the value rules. */
     private static ProblemDetail problem(HttpStatusCode status, String code, String detail) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
-        problem.setType(URI.create(TYPE + code));
-        problem.setProperty("retryable", "unavailable".equals(code) || "too-many-requests".equals(code));
+        stamp(problem, code);
         return problem;
     }
 
     private static void stamp(ProblemDetail problem, HttpStatusCode status) {
-        String code = code(status);
+        stamp(problem, code(status));
+    }
+
+    /** The class and the retryability rule, written once so the two paths cannot drift apart. */
+    private static void stamp(ProblemDetail problem, String code) {
         problem.setType(URI.create(TYPE + code));
         problem.setProperty("retryable", "unavailable".equals(code) || "too-many-requests".equals(code));
     }

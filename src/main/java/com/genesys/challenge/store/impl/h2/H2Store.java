@@ -134,9 +134,9 @@ public class H2Store implements Store {
 
         // half-open [start, end): BETWEEN would include a reading on the boundary in both adjacent windows
         StringBuilder sql = new StringBuilder("SELECT sensor_id, of, ").append(function)
-                .append("(measurement_value) AS agg_value FROM measurement")
-                .append(" WHERE recorded_at >= ? AND recorded_at < ?");
-        List<Object> args = new ArrayList<>(List.of(utc(start), utc(end)));
+                .append("(measurement_value) AS agg_value FROM measurement");
+        List<Object> args = new ArrayList<>();
+        window(sql, args, start, end);
         appendFilters(sql, args, sensor_ids, metrics);
 
         sql.append(" GROUP BY sensor_id, of ORDER BY sensor_id, of");
@@ -158,9 +158,9 @@ public class H2Store implements Store {
         // the same half-open window and filters as aggregate(): a reading on a boundary belongs to the
         // window that starts there
         StringBuilder sql = new StringBuilder(
-                "SELECT recorded_at, sensor_id, measurement_value, of FROM measurement"
-                        + " WHERE recorded_at >= ? AND recorded_at < ?");
-        List<Object> args = new ArrayList<>(List.of(utc(start), utc(end)));
+                "SELECT recorded_at, sensor_id, measurement_value, of FROM measurement");
+        List<Object> args = new ArrayList<>();
+        window(sql, args, start, end);
         appendFilters(sql, args, sensor_ids, metrics);
         sql.append(" ORDER BY recorded_at, sensor_id, of");
 
@@ -187,6 +187,13 @@ public class H2Store implements Store {
         } catch (DataAccessException e) {
             throw storeFailure(e, "sensor existence for " + sensor_ids);
         }
+    }
+
+    /** The half-open window both reads share: a reading on a boundary belongs to the window that starts there. */
+    private static void window(StringBuilder sql, List<Object> args, Instant start, Instant end) {
+        sql.append(" WHERE recorded_at >= ? AND recorded_at < ?");
+        args.add(utc(start));
+        args.add(utc(end));
     }
 
     /** An empty list is "every one", which the store expresses as no predicate at all. */
