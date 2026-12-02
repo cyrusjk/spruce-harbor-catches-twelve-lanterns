@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# a manual dispatch during the nightly run supersedes it: two runs over the same mutants buy nothing
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
 jobs:
   pitest:
     runs-on: ubuntu-latest
