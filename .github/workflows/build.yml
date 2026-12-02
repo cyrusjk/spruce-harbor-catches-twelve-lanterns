@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+# a newer push to the same ref supersedes the run before it: finishing a build whose commit is already
+# behind buys nothing. Keyed on the ref, so work on main and work on a pull request never cancel
+# each other
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
