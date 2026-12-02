@@ -40,19 +40,44 @@ change.
 ### The fixture
 
 The schema and a fixture are loaded on every boot (`store.*` in `application.yaml`). The fixture is
-30 days of hourly readings for all eight metrics at three sites — sensor 1 Dublin, 2 São Paulo,
-3 Minneapolis — recorded on the whole hour, ending at the last full hour before boot. That span
-reaches a little past the widest window a query may ask for, so a query can be shown to exclude what
-lies outside it. It is a model of the diurnal cycle and weather spells, not real observations, and
-`tools/generate_test_data.py` writes it:
+30 days of hourly readings for all eight metrics at three sites, and every value is a real observation:
+
+| sensor | site | coordinates |
+|---|---|---|
+| 1 | Dublin | 53.3498 N, 6.2603 W |
+| 2 | São Paulo | 23.5505 S, 46.6333 W |
+| 3 | Minneapolis | 44.9778 N, 93.2650 W |
+
+They come from [Open-Meteo](https://open-meteo.com) — the ERA5 archive for temperature, humidity,
+surface pressure, wind speed and direction, precipitation and cloud cover, and the historical forecast
+model for visibility, which the archive has no field for. Weather data by Open-Meteo.com, CC BY 4.0.
+Every metric is published in the unit the source returns (`°C`, `%`, `hPa`, `km/h`, `deg`, `mm`,
+`%`), except visibility, which arrives in metres and is scaled at 20 km = 100 % and clamped there,
+because this API publishes visibility as a percentage of a clear sky.
+
+Two things are ours, not the source's:
+
+- **The calendar.** Timestamps are relative to the boot, not fixed dates: every reading sits on a whole
+  UTC hour, the newest is the last whole hour before boot, and the oldest is 720 hours before it. So the
+  span is exactly 30 days — 720 readings per (sensor, metric), 8 × 3 × 720 = 17,280 rows — which reaches
+  a little past the widest window a query may ask for, and the fixture never goes stale. The
+  observations are real; their dates are relabelled onto the boot.
+- **The window fetched.** The source lags the present, so `tools/generate_test_data.py` fetches the 30
+  whole UTC days ending six days before it runs — 2026-10-28 to 2026-11-26 for the committed copy.
+
+The script checks every value against the bounds `Measurement.Of` records, and refuses to emit the file
+if the source is missing an hour or a value falls outside them: a gap becomes a failed generation, never
+a model value standing in for an observation.
 
 ```sh
 python3 tools/generate_test_data.py > src/main/resources/store/impl/h2/test_data.sql
 ```
 
-Running it again reproduces the committed file byte for byte: 17,280 rows, so the first id after a
-boot is 17,281. A refused insert still consumes an identity value, so ids can skip — the sequence is
-the store's, not a count of stored readings.
+It needs network access and no key, and it is run by hand, not by the build: the committed SQL is the
+fixture, so a build never fetches anything. Regenerating later fetches a later window, so the file
+changes — the run is not byte-for-byte reproducible, and the checked-in copy is the one the tests run
+against. 17,280 rows means the first id after a boot is 17,281. A refused insert still consumes an
+identity value, so ids can skip — the sequence is the store's, not a count of stored readings.
 
 ## API
 

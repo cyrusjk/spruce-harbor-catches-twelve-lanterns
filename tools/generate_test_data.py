@@ -1,66 +1,121 @@
 #!/usr/bin/env python3
-"""Regenerate src/main/resources/store/impl/h2/test_data.sql.
+"""Regenerate src/main/resources/store/impl/h2/test_data.sql from real observations.
 
-Thirty days of hourly readings for eight metrics at three sites. The values are a model of the local
-diurnal cycle plus a weather spell, not observations: enough shape for a query to have something to
-average, not a claim about Dublin's actual weather.
+Thirty days of hourly readings for eight metrics at three sites, fetched from Open-Meteo once, here, at
+generation time; the committed file is the fixture and the build reads it, never the network.
 
     python3 tools/generate_test_data.py > src/main/resources/store/impl/h2/test_data.sql
 
-Timestamps are relative to CURRENT_TIMESTAMP in SQL, so the fixture never drifts out of date: the
-newest reading is the last whole hour before the boot.
+The window is the 30 whole UTC days ending ARCHIVE_LAG_DAYS before the day the script runs, because the
+archive lags the present. Timestamps are emitted relative to CURRENT_TIMESTAMP in SQL, so the newest
+reading is always the last whole hour before the boot: the observations are real, their calendar is
+relabelled onto the boot. The span reaches a little past the widest window a query may ask for, so a
+query can be shown to exclude what lies outside it.
+
+Sources, both free and without a key:
+  ERA5 archive   https://archive-api.open-meteo.com/v1/archive   temperature, humidity, pressure, wind
+                                                                 speed and direction, precipitation,
+                                                                 cloud cover
+  forecast model https://historical-forecast-api.open-meteo.com/v1/forecast   visibility, which the
+                                                                 ERA5 archive has no field for
+
+Weather data by Open-Meteo.com (CC BY 4.0). Every metric is used in the unit the API returns, except
+visibility: it arrives in metres and is published as a percentage of a 20 km sky
+(VISIBILITY_CEILING_M), clamped at 100.
+
+Values are never invented: a metric the source cannot answer for is a failed generation, not a gap
+filled with a model. Regenerating later fetches a later window, so the file changes; the checked-in copy
+is the fixture the tests run against.
 """
 
-import math
-import random
+import datetime
+import json
+import urllib.request
 
 HOURS = 24 * 30
-SITES = [(1, "Dublin", 11.0, 4.5, 0), (2, "Sao Paulo", 21.0, 4.0, -3), (3, "Minneapolis", 6.0, 9.0, -6)]
+ARCHIVE_LAG_DAYS = 6
 
-# name, bounds checked by Measurement.Of; the model stays well inside them
-METRICS = ["temperature", "humidity", "pressure", "wind_speed",
-           "wind_direction", "precipitation", "clouds", "visibility"]
+SITES = [(1, "Dublin", 53.3498, -6.2603),
+         (2, "Sao Paulo", -23.5505, -46.6333),
+         (3, "Minneapolis", 44.9778, -93.2650)]
+
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+FORECAST_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+
+# published metric -> the Open-Meteo hourly variable it is, and the host that serves it
+VARIABLES = {
+    "temperature": ("temperature_2m", ARCHIVE_URL),
+    "humidity": ("relative_humidity_2m", ARCHIVE_URL),
+    "pressure": ("surface_pressure", ARCHIVE_URL),
+    "wind_speed": ("wind_speed_10m", ARCHIVE_URL),
+    "wind_direction": ("wind_direction_10m", ARCHIVE_URL),
+    "precipitation": ("precipitation", ARCHIVE_URL),
+    "clouds": ("cloud_cover", ARCHIVE_URL),
+    "visibility": ("visibility", FORECAST_URL),
+}
+
+# The bounds Measurement.Of records, in the unit published here, so a fetched value the API itself would
+# refuse fails the generation instead of entering the fixture.
+BOUNDS = {
+    "temperature": (-89.2, 54.0),
+    "humidity": (0.0, 100.0),
+    "pressure": (330.0, 1083.8),
+    "wind_speed": (0.0, 407.0),
+    "wind_direction": (0.0, 360.0),
+    "precipitation": (0.0, 1872.0),
+    "clouds": (0.0, 100.0),
+    "visibility": (0.0, 100.0),
+}
+
+VISIBILITY_CEILING_M = 20000.0
 
 
-def readings(sensor, base, swing, utc_offset, metric, rng):
-    """One value per hour, oldest first, for one sensor and one metric."""
-    out, spell, direction = [], 0.0, rng.uniform(0, 360)
-    for hour in range(HOURS):
-        local = (hour + utc_offset + 24) % 24
-        diurnal = swing * math.sin(2 * math.pi * (local - 9) / 24)
-        spell = 0.9 * spell + rng.gauss(0, 0.6)          # a slow drift, not white noise
-        if metric == "temperature":
-            value = base + diurnal + spell
-        elif metric == "humidity":
-            value = 72 - 1.6 * diurnal + rng.gauss(0, 3)
-        elif metric == "pressure":
-            value = 1013 + 0.8 * spell * 4 + rng.gauss(0, 0.8)
-        elif metric == "wind_speed":
-            value = max(0.0, 9 + 5 * spell + rng.gauss(0, 2.5))
-        elif metric == "wind_direction":
-            direction = (direction + rng.gauss(0, 12) + spell * 3) % 360
-            value = direction
-        elif metric == "precipitation":
-            value = max(0.0, rng.gauss(0, 4) + spell * 3) if spell > 0.6 else 0.0
-        elif metric == "clouds":
-            value = min(100.0, max(0.0, 45 + 35 * spell + rng.gauss(0, 12)))
-        else:  # visibility, as a percentage of the clearest sky
-            value = min(100.0, max(0.0, 92 - 20 * max(0.0, spell) + rng.gauss(0, 5)))
-        out.append(round(value, 6))
-    assert all(isinstance(v, float) for v in out)
-    return out
+def fetch(url, lat, lon, start, end, variable):
+    query = ("%s?latitude=%s&longitude=%s&start_date=%s&end_date=%s&hourly=%s"
+             "&wind_speed_unit=kmh&timezone=UTC" % (url, lat, lon, start, end, variable))
+    with urllib.request.urlopen(query, timeout=120) as response:
+        return json.load(response)["hourly"]
+
+
+def series(name, lat, lon, start, end, metric):
+    """One value per hour, oldest first, for one site and one metric, checked against the bounds."""
+    variable, url = VARIABLES[metric]
+    hours = fetch(url, lat, lon, start, end, variable)
+    if len(hours["time"]) != HOURS:
+        raise SystemExit("%s %s: expected %d hours from %s, got %d"
+                         % (name, metric, HOURS, url, len(hours["time"])))
+
+    values = hours[variable]
+    missing = sum(1 for value in values if value is None)
+    if missing:
+        raise SystemExit("%s %s: %d hours have no observation; regenerate for a window the source "
+                         "covers in full" % (name, metric, missing))
+
+    if metric == "visibility":  # metres to a percentage of a clear sky, as Measurement.Of publishes it
+        values = [min(100.0, metres / VISIBILITY_CEILING_M * 100.0) for metres in values]
+
+    low, high = BOUNDS[metric]
+    for hour, value in enumerate(values):
+        if not low <= value <= high:
+            raise SystemExit("%s %s at %s: %r is outside the bounds %r this metric allows"
+                             % (name, metric, hours["time"][hour], value, (low, high)))
+    return [round(value, 6) for value in values]
 
 
 def main():
-    print("-- 30 days, hourly, one row per (city, hour, metric): Dublin sensor 1, Sao Paulo 2,")
-    print("-- Minneapolis 3. Values are a model of the local diurnal cycle and weather spells, not")
-    print("-- observations; generated by tools/generate_test_data.py. recorded_at is the last 720")
-    print("-- whole hours before the boot, so it reaches a little past the widest window a query may"
-          " ask for, and a query can be shown to exclude what lies outside it.")
-    for metric in METRICS:
-        for sensor, _, base, swing, offset in SITES:
-            rng = random.Random(f"{sensor}-{metric}")
-            values = readings(sensor, base, swing, offset, metric, rng)
+    end = datetime.date.today() - datetime.timedelta(days=ARCHIVE_LAG_DAYS)
+    start = end - datetime.timedelta(days=HOURS // 24 - 1)
+
+    print("-- %d days, hourly, one row per (city, hour, metric): Dublin sensor 1, Sao Paulo 2,"
+          % (HOURS // 24))
+    print("-- Minneapolis 3. Observations from Open-Meteo.com (CC BY 4.0): the ERA5 archive for seven")
+    print("-- metrics and the historical forecast for visibility, fetched by tools/generate_test_data.py")
+    print("-- for %s to %s. recorded_at is relative to CURRENT_TIMESTAMP, so the newest" % (start, end))
+    print("-- reading is the last whole hour before the boot, and the span reaches a little past the")
+    print("-- widest window a query may ask for. visibility is metres scaled at 20 km = 100 %, clamped.")
+    for metric in VARIABLES:
+        for sensor, name, lat, lon in SITES:
+            values = series(name, lat, lon, start, end, metric)
             print("INSERT INTO measurement (recorded_at, sensor_id, measurement_value, of) VALUES")
             rows = [
                 "  (DATE_TRUNC('HOUR', DATEADD('HOUR', %d, CURRENT_TIMESTAMP)), %d, %.6f, '%s')"
