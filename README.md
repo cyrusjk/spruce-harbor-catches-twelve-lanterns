@@ -40,34 +40,58 @@ change.
 ### The fixture
 
 The schema and a fixture are loaded on every boot (`store.*` in `application.yaml`). The fixture is
-30 days of hourly readings for all eight metrics at three sites, and every value is a real observation:
+thirty days of readings for **24 sensors, each carrying one metric from its own place**, and every value
+is a real observation. Nothing in the model relates one sensor to another, so the metric decides where
+it is measured and which archive it comes from:
 
-| sensor | site | coordinates |
-|---|---|---|
-| 1 | Dublin | 53.3498 N, 6.2603 W |
-| 2 | São Paulo | 23.5505 S, 46.6333 W |
-| 3 | Minneapolis | 44.9778 N, 93.2650 W |
+| metric | sensors | places | source | readings |
+|---|---|---|---|---|
+| temperature | 1–3 | Alert (Nunavut), Singapore, Alice Springs | ERA5 | 720 each |
+| pressure | 4–6 | La Paz, Reykjavik, Lhasa | ERA5 | 720 each |
+| humidity | 7–9 | Atacama Desert, Shillong, Death Valley | ERA5 | 720 each |
+| wind speed | 10–12 | Wellington, Singapore, Anchorage | METAR | 720, 720, 717 |
+| wind direction | 13–15 | Moscow, Sydney, Cape Town | METAR | 716, 720, 688 |
+| precipitation | 16–18 | Seattle, Miami, Denver | METAR | 629, 657, 708 |
+| clouds | 19–21 | ITCZ (Pacific), Sahara, Seattle | ERA5 | 720 each |
+| visibility | 22–24 | Denver, Anchorage, Los Angeles | METAR | 719, 717, 720 |
 
-They come from [Open-Meteo](https://open-meteo.com) — the ERA5 archive for temperature, humidity,
-surface pressure, wind speed and direction, precipitation and cloud cover, and the historical forecast
-model for visibility, which the archive has no field for. Weather data by Open-Meteo.com, CC BY 4.0.
-Every metric is published in the unit the source returns (`°C`, `%`, `hPa`, `km/h`, `deg`, `mm`,
-`%`), except visibility, which arrives in metres and is scaled at 20 km = 100 % and clamped there,
-because this API publishes visibility as a percentage of a clear sky.
+Two sources, both free and without a key:
 
-Two things are ours, not the source's:
+- **[ERA5](https://open-meteo.com), via Open-Meteo** — temperature, humidity, surface pressure and cloud
+  cover, interpolated at the coordinates of a point in open country or open sea. Complete: one value per
+  hour. A station at altitude reads what it should: La Paz and Lhasa sit near 650 hPa.
+- **Airport surface reports (METAR), via the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu)** —
+  wind, precipitation and visibility, as an instrument at an airport reported them. Incomplete by
+  nature, and that is the point: an hour a station did not report has no row.
+
+Weather data by Open-Meteo.com (CC BY 4.0); METAR observations from NOAA, served by the IEM.
+
+Units are the source's own except where the model's unit is not (`Measurement.Of`): temperature `°C`,
+humidity `%`, pressure `hPa` (surface, not sea level), clouds `%`, wind speed knots × 1.852 → `km/h`,
+wind direction `deg` as reported, precipitation inches × 25.4 → `mm`, and visibility statute miles / 10
+→ `%`, because NOAA treats 10 miles as full visibility. Two consequences of taking the observations as
+they are, rather than reshaping them:
+
+- **Wind direction is absent when the wind was calm** — a direction with no wind means nothing — and a
+  trace of rain ("T", below 0.01 in) is no measurable amount, so it is omitted rather than rounded to
+  zero. Those hours are gaps, which the fixture has and the model already handles.
+- **Only the United States stations publish the hourly precipitation group.** Everywhere else the
+  archive holds `0.00` for every hour of the month, which is not an observation, so the three
+  precipitation sensors are US airports — and they differ as much as the places do: 100 wet hours in
+  Seattle, 92 in Miami, 5 in Denver.
+
+Two things are ours, not the sources':
 
 - **The calendar.** Timestamps are relative to the boot, not fixed dates: every reading sits on a whole
-  UTC hour, the newest is the last whole hour before boot, and the oldest is 720 hours before it. So the
-  span is exactly 30 days — 720 readings per (sensor, metric), 8 × 3 × 720 = 17,280 rows — which reaches
-  a little past the widest window a query may ask for, and the fixture never goes stale. The
+  UTC hour, the newest is the last whole hour before boot, and the oldest is 720 hours before it. The
+  span reaches a little past the widest window a query may ask for and never goes stale. The
   observations are real; their dates are relabelled onto the boot.
-- **The window fetched.** The source lags the present, so `tools/generate_test_data.py` fetches the 30
+- **The window fetched.** The archives lag the present, so `tools/generate_test_data.py` fetches the 30
   whole UTC days ending six days before it runs — 2026-10-28 to 2026-11-26 for the committed copy.
 
-The script checks every value against the bounds `Measurement.Of` records, and refuses to emit the file
-if the source is missing an hour or a value falls outside them: a gap becomes a failed generation, never
-a model value standing in for an observation.
+The script checks every value against the bounds `Measurement.Of` records and refuses to emit the file if
+a reanalysis hour is missing, a series is empty, or a value falls outside them. It never interpolates: a
+gap in a station report stays a gap.
 
 ```sh
 python3 tools/generate_test_data.py > src/main/resources/store/impl/h2/test_data.sql
@@ -76,7 +100,7 @@ python3 tools/generate_test_data.py > src/main/resources/store/impl/h2/test_data
 It needs network access and no key, and it is run by hand, not by the build: the committed SQL is the
 fixture, so a build never fetches anything. Regenerating later fetches a later window, so the file
 changes — the run is not byte-for-byte reproducible, and the checked-in copy is the one the tests run
-against. 17,280 rows means the first id after a boot is 17,281. A refused insert still consumes an
+against. 17,071 readings means the first id after a boot is 17,072. A refused insert still consumes an
 identity value, so ids can skip — the sequence is the store's, not a count of stored readings.
 
 ## API
@@ -87,7 +111,7 @@ identity value, so ids can skip — the sequence is the store's, not a count of 
 curl -X POST http://localhost:8080/measurements \
   -H 'Content-Type: application/json' \
   -d '{"sensor":1,"type":"temperature","value":12.5,"recorded_at":"2026-11-30T10:30:00Z"}'
-# 201 {"id":17281}
+# 201 {"id":17072}
 ```
 
 | field | meaning |
@@ -187,7 +211,7 @@ reading recorded as `12.5` is listed as `12.500000`; sending that back unchanged
 
 Both representations carry the same document. JSON is the default; `Accept: application/yaml` asks for
 YAML instead. That exact media type is the only one accepted — `text/yaml` and `application/x-yaml` get
-a `406` — and the POST response is a YAML mapping too (`---` then `id: 17281`).
+a `406` — and the POST response is a YAML mapping too (`---` then `id: 17072`).
 
 What is valid YAML here is only what the document says: a top-level mapping of `from`, `to` and
 `results` — or of `results` alone when the answer is the latest values — a list of mappings with the

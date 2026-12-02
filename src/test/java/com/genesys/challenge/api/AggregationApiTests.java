@@ -73,7 +73,7 @@ class AggregationApiTests {
                 pairs.add(row.get("sensor").asInt() + ":" + row.get("metric").asString()));
         // rows posted by the other test class are in this window too, so assert presence only
         assertTrue(pairs.contains("1:temperature"), pairs.toString());
-        assertTrue(pairs.contains("1:humidity"), pairs.toString());
+        assertTrue(pairs.contains("7:humidity"), pairs.toString());
         assertTrue(pairs.contains("2:temperature"), pairs.toString());
         body.get("results").forEach(row -> assertEquals("average", row.get("statistic").asString()));
     }
@@ -322,7 +322,7 @@ class AggregationApiTests {
             assertEquals(false, row.get("recorded_at") == null, row.toString());
             pairs.add(row.get("sensor").asInt() + ":" + row.get("type").asString());
         });
-        // one point per (sensor, metric): the seeded fixture alone is 3 sensors across its metrics
+        // one point per (sensor, metric): the fixture alone is 24 sensors, one metric each
         assertEquals(pairs.size(), new java.util.LinkedHashSet<>(pairs).size(), pairs.toString());
         assertTrue(pairs.size() >= 24, pairs.toString());
     }

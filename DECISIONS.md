@@ -143,7 +143,7 @@ they are gaps rather than scope the brief excludes.
 
 | gap | effect | what a deployment would add |
 |---|---|---|
-| No paging or cap on the readings representation | a 30-day, unfiltered query returns every row in one response: 16,921 rows, about 1.5 MB, for three sensors | `limit`/`after` with a documented default and a maximum row count |
+| No paging or cap on the answer | a query answers with one row per (sensor, metric) — the latest values — or per (sensor, metric, statistic) — a range — so 24 series answer in one response whatever they hold; rows grow with the number of series, not with the readings in the window | `limit`/`after` with a documented default and a maximum row count, if the fleet ever grows past one response |
 | No sensor registry | "exists" is inferred from readings, so a sensor that stops reporting looks like one that never existed, and a known sensor with no readings yet is a `404` | a sensor table, if the domain ever has one |
 | No retention or deletion | the database is in memory and rebuilt on boot; a deployment would keep readings forever | a retention policy and a delete path |
 | No authentication or rate limiting | every caller may read and write | the brief's scope excludes it |

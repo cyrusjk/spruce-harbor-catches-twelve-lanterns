@@ -174,10 +174,10 @@ class MeasurementApiTests {
     @Test
     void answersWithWhatTheSensorsThatDoExistHold() throws Exception {
         // one id that cannot exist is not the whole query: the sensors that do exist are answered
-        JsonNode body = perform(get("/measurements?sensor=-1&sensor=1&type=clouds"), 200);
+        JsonNode body = perform(get("/measurements?sensor=-1&sensor=19&type=clouds"), 200);
 
         assertTrue(body.get("results").size() > 0, body.toString());
-        body.get("results").forEach(row -> assertEquals(1, row.get("sensor").asInt(), row.toString()));
+        body.get("results").forEach(row -> assertEquals(19, row.get("sensor").asInt(), row.toString()));
     }
 
     @Test

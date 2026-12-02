@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Querying the seeded fixture through the running server: what a caller receives over HTTP, the latest
  * value of each series when no range is asked for, and which day a reading on a boundary falls on. The
- * fixture is 30 days of hourly readings for eight metrics at three sensors.
+ * fixture is 30 days of readings for 24 sensors, each carrying one metric from its own place.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class AggregationHttpIntegrationTests {
@@ -38,7 +38,12 @@ class AggregationHttpIntegrationTests {
 
     @Test
     void answersWithTheLatestValueOfEverySeededSeriesWhenNoFilterIsGiven() {
-        JsonNode body = get("sensor=1&sensor=2&sensor=3");
+        // the fixture's sensors, named: other tests post readings for sensors of their own
+        StringBuilder everyFixtureSensor = new StringBuilder("sensor=1");
+        for (int sensor = 2; sensor <= 24; sensor++) {
+            everyFixtureSensor.append("&sensor=").append(sensor);
+        }
+        JsonNode body = get(everyFixtureSensor.toString());
 
         Set<String> pairs = new LinkedHashSet<>();
         body.get("results").forEach(row -> {
@@ -48,7 +53,7 @@ class AggregationHttpIntegrationTests {
             assertTrue(row.get("recorded_at") != null, row.toString());
         });
         assertEquals(24, pairs.size(), pairs.toString());
-        assertTrue(pairs.contains("1|temperature") && pairs.contains("3|wind_speed"), pairs.toString());
+        assertTrue(pairs.contains("1|temperature") && pairs.contains("10|wind_speed"), pairs.toString());
         // no range was asked for, so none is reported
         assertNull(body.get("from"), body.toString());
         assertNull(body.get("to"), body.toString());
