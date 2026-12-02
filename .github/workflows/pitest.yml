@@ -1,0 +1,30 @@
+name: pitest
+
+# Mutation testing rewrites the bytecode and re-runs the suite for every mutant: minutes, not the
+# seconds a push can afford. Nightly, and on demand when a change deserves the deeper check.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pitest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      # no threshold is configured, so surviving mutants do not fail the run: the report is the
+      # signal, and a count that drifts is seen by reading it rather than by a red build
+      - run: ./gradlew pitest --console=plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pitest
+          path: build/reports/pitest

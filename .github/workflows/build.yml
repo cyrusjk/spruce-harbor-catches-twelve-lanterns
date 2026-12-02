@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# least privilege: the run reads the repository and writes nothing but its own artifacts
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,7 +19,15 @@ jobs:
           distribution: temurin
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew build --console=plain
+      # the report task is not part of `build`, so it is named: without it the upload below finds nothing
+      - run: ./gradlew build jacocoTestReport --console=plain
       # the build regenerates openapi.json; a copy that has drifted must fail. status, not diff:
       # git diff exits 0 for an untracked path, which would make this step pass vacuously
       - run: test -z "$(git status --porcelain -- openapi.json)" || { git status --short -- openapi.json; exit 1; }
+      # the build measures coverage; publishing it is what makes a regression visible on a pull request
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jacoco
+          path: build/reports/jacoco
+          if-no-files-found: error

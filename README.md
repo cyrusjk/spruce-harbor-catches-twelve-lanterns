@@ -359,7 +359,10 @@ and one `return null` in the error advice that no input reaches; branch 240 of 2
 uncovered half of each pair is the side a request never takes. Mutation testing (`pitest`) rewrites
 the bytecode and checks the suite notices: **240 mutants, 240 killed**, with none surviving or left
 uncovered. `.github/workflows/build.yml` runs the build on JDK 25 and fails if the regenerated
-`openapi.json` differs from the committed one.
+`openapi.json` differs from the committed one, and attaches the JaCoCo report as the `jacoco`
+artifact. Mutation testing is too slow for a push, so `.github/workflows/pitest.yml` runs it nightly
+and on demand, attaching `build/reports/pitest` the same way. Dependabot proposes weekly updates to
+the Gradle dependencies and the actions.
 
 ## Requirements
 
