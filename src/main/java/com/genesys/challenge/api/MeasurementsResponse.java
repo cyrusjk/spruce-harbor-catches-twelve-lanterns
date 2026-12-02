@@ -1,11 +1,11 @@
 package com.genesys.challenge.api;
 
-import java.time.LocalDate;
 import java.util.List;
 
 /**
- * The readings in the window, next to the window itself. The bounds are dates: both days are covered in
- * full, and a caller that omitted from/to is told which day the server chose.
+ * The latest value of every (sensor, metric) the query selects: one row per series, the newest reading
+ * of it, with the instant that reading was taken. No window is involved, so the envelope carries none —
+ * {@code recorded_at} on each row is what says when the value is from.
  */
-public record MeasurementsResponse(LocalDate from, LocalDate to, List<MeasurementResult> results) {
+public record MeasurementsResponse(List<MeasurementResult> results) implements MeasurementQueryResult {
 }

@@ -12,6 +12,7 @@ CREATE TABLE measurement (
   CONSTRAINT uq_measurement UNIQUE (sensor_id, recorded_at, of)
 );
 
--- the unique constraint leads with sensor_id, so it cannot serve the two reads that filter on time
--- alone: a range scan for an aggregate, and MAX(recorded_at) for the default window
+-- the unique constraint leads with sensor_id, so it serves a lookup by sensor; the two reads that
+-- filter on time alone — a range scan for an aggregate, and the anti-join that finds each series'
+-- newest reading — need this one instead
 CREATE INDEX idx_measurement_recorded_at ON measurement (recorded_at);

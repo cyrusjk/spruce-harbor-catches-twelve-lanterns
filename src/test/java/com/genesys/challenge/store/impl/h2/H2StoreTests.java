@@ -22,7 +22,6 @@ import java.util.UUID;
 import static com.genesys.challenge.model.Measurement.Of.Humidity;
 import static com.genesys.challenge.model.Measurement.Of.Temperature;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,18 +36,27 @@ class H2StoreTests {
     private static final Instant AT = Instant.parse("2026-11-30T10:00:00Z");
 
     @Test
-    void reportsNoLatestReadingForAnEmptyStore() {
-        // the schema exists, the table is empty: MAX over no rows is one row holding null
-        assertNull(store(props(true, SCHEMA, false, null)).latestRecordedAt());
+    void reportsNoLatestValuesForAnEmptyStore() {
+        assertTrue(store(props(true, SCHEMA, false, null)).latest(List.of(), List.of()).isEmpty());
     }
 
     @Test
-    void returnsTheNewestRecordedAtNotTheInsertionOrder() {
+    void returnsTheNewestReadingOfEachSeriesNotTheInsertionOrder() {
         H2Store store = store(props(true, SCHEMA, false, null));
+        // three readings of one series, inserted out of chronological order: one row comes back, the newest
         store.add(reading(AT, 1, "1"));
         store.add(reading(AT.minusSeconds(60), 1, "2"));
         store.add(reading(AT.plusSeconds(60), 1, "3"));
-        assertEquals(AT.plusSeconds(60), store.latestRecordedAt());
+        // a second series is a second row, at its own newest instant
+        store.add(new Measurement(AT.minusSeconds(300), 1, BigDecimal.valueOf(80), Humidity));
+
+        List<StoredMeasurement> rows = store.latest(List.of(), List.of());
+
+        assertEquals(List.of("80", "3"),
+                rows.stream().map(row -> row.value().stripTrailingZeros().toPlainString()).toList(),
+                rows.toString());
+        assertEquals(List.of("humidity", "temperature"), rows.stream().map(StoredMeasurement::metric).toList());
+        assertEquals(AT.plusSeconds(60), rows.get(1).recorded_at());
     }
 
     @Test
@@ -151,29 +159,42 @@ class H2StoreTests {
     }
 
     @Test
-    void returnsTheReadingsInTheWindowOldestFirst() {
+    void returnsOneLatestRowPerSensorAndMetric() {
         H2Store store = seeded();
-        List<StoredMeasurement> readings = store.find(List.of(1), List.of("temperature"),
-                AT.minusSeconds(3600), AT.plusSeconds(3600));
 
-        assertEquals(List.of("10.8", "11.2", "12.1"),
-                readings.stream().map(row -> row.value().stripTrailingZeros().toPlainString()).toList());
-        assertTrue(readings.stream().allMatch(row -> row.sensor_id() == 1
-                && "temperature".equals(row.metric())), readings.toString());
-        // the same half-open window as aggregate(): [AT, AT) holds nothing
-        assertTrue(store.find(List.of(), List.of(), AT, AT).isEmpty());
+        List<StoredMeasurement> rows = store.latest(List.of(), List.of());
+
+        // sensor 1 temperature has three readings and sensor 1 humidity one: three series, three rows
+        assertEquals(List.of("80", "12.1", "9.9"),
+                rows.stream().map(row -> row.value().stripTrailingZeros().toPlainString()).toList(),
+                rows.toString());
+        assertTrue(rows.stream().anyMatch(row -> row.sensor_id() == 1
+                && "temperature".equals(row.metric())), rows.toString());
+        assertEquals(AT.plusSeconds(600), rows.stream()
+                .filter(row -> row.sensor_id() == 1 && "temperature".equals(row.metric()))
+                .findFirst().orElseThrow().recorded_at());
     }
 
     @Test
-    void returnsTheStoredMetricTextForReadingsWithoutNamingIt() {
+    void filtersLatestBySensorAndMetric() {
+        H2Store store = seeded();
+
+        assertEquals(1, store.latest(List.of(2), List.of()).size());
+        assertEquals(2, store.latest(List.of(), List.of("temperature")).size());
+        assertEquals(1, store.latest(List.of(1), List.of("humidity")).size());
+        assertTrue(store.latest(List.of(999), List.of()).isEmpty());
+    }
+
+    @Test
+    void returnsTheStoredMetricTextForLatestWithoutNamingIt() {
         JdbcTemplate jdbc = jdbc();
         H2Store store = store(jdbc, props(true, SCHEMA, false, null));
         jdbc.update("INSERT INTO measurement (recorded_at, sensor_id, measurement_value, of) "
                 + "VALUES (?, 1, 5.0, 'Smog')", OffsetDateTime.ofInstant(AT, ZoneOffset.UTC));
 
-        List<StoredMeasurement> readings = store.find(List.of(), List.of(), AT.minusSeconds(1), AT.plusSeconds(1));
+        List<StoredMeasurement> rows = store.latest(List.of(), List.of());
 
-        assertEquals(List.of("Smog"), readings.stream().map(StoredMeasurement::metric).toList());
+        assertEquals(List.of("Smog"), rows.stream().map(StoredMeasurement::metric).toList());
     }
 
     @Test
@@ -203,8 +224,8 @@ class H2StoreTests {
         jdbc.execute("DROP TABLE measurement");
 
         Store.FailureException broken = assertThrows(Store.FailureException.class,
-                () -> store.find(List.of(), List.of(), AT, AT.plusSeconds(60)));
-        assertTrue(broken.getMessage().startsWith("readings over "), broken.getMessage());
+                () -> store.latest(List.of(), List.of()));
+        assertEquals("the latest reading of each series failed", broken.getMessage());
     }
 
     @Test
@@ -232,7 +253,8 @@ class H2StoreTests {
         H2Store store = new H2Store(new JdbcTemplate(dead), props(false, null, false, null),
                 new DefaultResourceLoader());
 
-        Store.TransientException outage = assertThrows(Store.TransientException.class, store::latestRecordedAt);
+        Store.TransientException outage = assertThrows(Store.TransientException.class,
+                () -> store.latest(List.of(), List.of()));
         assertTrue(outage.getMessage().contains("could not be reached"), outage.getMessage());
     }
 
@@ -262,18 +284,6 @@ class H2StoreTests {
         assertTrue(H2Store.storeFailure(new org.springframework.jdbc.BadSqlGrammarException(
                 "bad sql", "SELECT nope", new java.sql.SQLException("bad")) , "op")
                 instanceof Store.FailureException);
-    }
-
-    @Test
-    void reportsABrokenSchemaAsAPermanentStoreFailure() {
-        // a retry cannot fix a missing table, and the rows are not at fault: the build is
-        JdbcTemplate jdbc = jdbc();
-        H2Store store = store(jdbc, props(true, SCHEMA, false, null));
-        jdbc.execute("DROP TABLE measurement");
-
-        Store.FailureException broken = assertThrows(Store.FailureException.class,
-                () -> store.latestRecordedAt());
-        assertEquals("the latest recorded_at query failed", broken.getMessage());
     }
 
     @Test

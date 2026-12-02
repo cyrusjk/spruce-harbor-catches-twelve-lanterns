@@ -14,11 +14,12 @@ import java.util.Set;
 
 import static com.genesys.challenge.it.ApiCalls.reading;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Querying the seeded fixture through the running server: what a caller receives over HTTP, the days
- * the server reports when none were asked for, and which day a reading on a boundary falls on. The
+ * Querying the seeded fixture through the running server: what a caller receives over HTTP, the latest
+ * value of each series when no range is asked for, and which day a reading on a boundary falls on. The
  * fixture is 30 days of hourly readings for eight metrics at three sensors.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -36,37 +37,38 @@ class AggregationHttpIntegrationTests {
     }
 
     @Test
-    void answersForEverySeededSensorAndMetricWhenNoFilterIsGiven() {
-        JsonNode body = get("sensor=1&sensor=2&sensor=3&aggregation=average");
+    void answersWithTheLatestValueOfEverySeededSeriesWhenNoFilterIsGiven() {
+        JsonNode body = get("sensor=1&sensor=2&sensor=3");
 
         Set<String> pairs = new LinkedHashSet<>();
-        body.get("results").forEach(row -> pairs.add(row.get("sensor").asInt() + "|" + row.get("metric").asString()));
+        body.get("results").forEach(row -> {
+            pairs.add(row.get("sensor").asInt() + "|" + row.get("type").asString());
+            // a latest value, not a statistic over a window
+            assertNull(row.get("statistic"), row.toString());
+            assertTrue(row.get("recorded_at") != null, row.toString());
+        });
         assertEquals(24, pairs.size(), pairs.toString());
         assertTrue(pairs.contains("1|temperature") && pairs.contains("3|wind_speed"), pairs.toString());
-
-        // no dates asked for: one day, the day of the newest reading, and both ends are dates
-        LocalDate from = LocalDate.parse(body.get("from").asString());
-        LocalDate to = LocalDate.parse(body.get("to").asString());
-        assertEquals(from, to, body.toString());
-        assertTrue(!to.isAfter(TODAY), "the default window ends at the data, not the future: " + to);
+        // no range was asked for, so none is reported
+        assertNull(body.get("from"), body.toString());
+        assertNull(body.get("to"), body.toString());
     }
 
     @Test
     void filtersToOneSensorAndOneMetric() {
-        JsonNode body = get("sensor=1&type=temperature&aggregation=average");
+        JsonNode body = get("sensor=1&type=temperature");
 
         assertEquals(1, body.get("results").size(), body.toString());
         JsonNode row = body.get("results").get(0);
         assertEquals(1, row.get("sensor").asInt());
-        assertEquals("temperature", row.get("metric").asString());
-        assertEquals("average", row.get("statistic").asString());
+        assertEquals("temperature", row.get("type").asString());
         double value = row.get("value").asDouble();
         assertTrue(value > -89.2 && value < 54.0, row.toString());
     }
 
     @Test
     void servesAllFourStatisticsInOneCall() {
-        JsonNode body = get("sensor=1&type=temperature"
+        JsonNode body = get("sensor=1&type=temperature&from=" + TODAY + "&to=" + TODAY
                 + "&aggregation=min&aggregation=max&aggregation=sum&aggregation=average");
 
         assertEquals(4, body.get("results").size(), body.toString());
@@ -76,13 +78,48 @@ class AggregationHttpIntegrationTests {
     }
 
     @Test
-    void matchesTheTypeLabelRegardlessOfCase() {
-        assertEquals(1, get("sensor=1&type=TEMPERATURE&aggregation=average").get("results").size());
+    void answersWithTheAverageWhenNoStatisticIsNamed() {
+        JsonNode body = get("sensor=1&type=temperature&from=" + TODAY + "&to=" + TODAY);
 
-        // no statistic: the readings themselves, still filtered by the label, ignoring case
-        JsonNode readings = get("sensor=1&type=TEMPERATURE&from=" + TODAY + "&to=" + TODAY);
-        assertTrue(readings.get("results").size() > 0, readings.toString());
-        readings.get("results").forEach(row -> assertEquals("temperature", row.get("type").asString()));
+        assertEquals(1, body.get("results").size(), body.toString());
+        assertEquals("average", body.get("results").get(0).get("statistic").asString());
+    }
+
+    @Test
+    void matchesTheTypeLabelRegardlessOfCase() {
+        assertEquals(1, get("sensor=1&type=TEMPERATURE&from=" + TODAY + "&to=" + TODAY)
+                .get("results").size());
+
+        // filtered by the label, ignoring case, and the row names the metric as the API publishes it
+        JsonNode averages = get("sensor=1&type=TEMPERATURE&from=" + TODAY + "&to=" + TODAY
+                + "&aggregation=max");
+        assertEquals(1, averages.get("results").size(), averages.toString());
+        assertEquals("temperature", averages.get("results").get(0).get("metric").asString());
+    }
+
+    @Test
+    void reportsTheNewestReadingOfEachSeriesWhenNoRangeIsGiven() {
+        // two readings of one series, a day apart, written over HTTP: only the newer one is the answer
+        Instant older = TODAY.minusDays(3).atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant newer = TODAY.minusDays(2).atStartOfDay(ZoneOffset.UTC).toInstant();
+        assertEquals(201, ApiCalls.postJson(port, reading(94, "clouds", "20", older)).status());
+        assertEquals(201, ApiCalls.postJson(port, reading(94, "clouds", "90", newer)).status());
+
+        JsonNode body = get("sensor=94&type=clouds");
+
+        assertEquals(1, body.get("results").size(), body.toString());
+        assertEquals(90.0, body.get("results").get(0).get("value").asDouble(), 1e-9);
+        assertEquals(newer.toString(), body.get("results").get(0).get("recorded_at").asString());
+    }
+
+    @Test
+    void rejectsAStatisticWithoutADateRange() {
+        Reply response = ApiCalls.get(port, "/measurements?sensor=1&aggregation=average");
+
+        assertEquals(400, response.status(), response.body());
+        assertEquals("urn:problem-type:invalid-value", response.json().get("type").asString());
+        assertEquals("'aggregation' needs a date range: send 'from' and 'to', or omit it for the latest values",
+                response.json().get("detail").asString());
     }
 
     @Test

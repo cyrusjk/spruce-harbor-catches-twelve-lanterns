@@ -9,8 +9,8 @@
     "/measurements" : {
       "get" : {
         "tags" : [ "measurement-controller" ],
-        "summary" : "List measurements, or aggregate them by sensor and metric",
-        "description" : "A query defines four things, each with the answer the requirement asks for:\nsensor: one or more ids, one 'sensor' per id. Omit it for every sensor.\ntype: the metrics to include, such as temperature and humidity. Omit for every metric.\naggregation: the statistic for the metric, min, max, sum or average. Omit it and the\nreadings themselves are returned; send it and one row per (sensor, metric, statistic)\nis returned instead.\nfrom and to: a date range between one day and one month, both days included in full.\nWith neither date the latest data is queried, which is the day of the newest reading.\nReturns the range the answer covers, so a caller who sent neither date can see what\nwas used, plus either the readings or the statistics.\nDates, not times: from and to are whole days such as 2026-11-30, and both are included\nin full, so to covers its day through 23:59:59.999. Days are UTC days: a reading at\n2026-11-30T23:00:00+02:00 falls on 2026-11-30 in UTC only once that local day has passed.\nA range is both dates or neither: one date alone leaves the other end undefined and is\nrefused.\nStatistics are over readings, not over time: the reporting interval is unknown, so an\naverage is the mean of the stored values and a sum adds readings, not elapsed time. A\nsum over a rate such as precipitation is arithmetically valid but is not an\naccumulation over the range.",
+        "summary" : "The latest values, or a statistic over a date range",
+        "description" : "Two answers from one collection, chosen by the dates.\nWith no from/to: the latest value of every (sensor, metric) the filters select — the\nnewest reading of that series, whatever day it was taken on, with the instant it was\ntaken. 'aggregation' is refused here: a statistic over a single point has nothing to\ncompute.\nWith from and to: one row per (sensor, metric, statistic) over the range, of average\nwhen 'aggregation' is omitted.\nsensor: one or more ids, one 'sensor' per id. Omit it for every sensor.\ntype: the metrics to include, such as temperature and humidity. Omit for every metric.\naggregation: the statistic for the range, min, max, sum or average. Omit it for the\naverage; repeat it for several.\nDates, not times: from and to are whole days such as 2026-11-30, and both are included\nin full, so to covers its day through 23:59:59.999. Days are UTC days: a reading at\n2026-11-30T23:00:00+02:00 falls on 2026-11-30 in UTC only once that local day has passed.\nA range is both dates or neither: one date alone leaves the other end undefined and is\nrefused.\nStatistics are over readings, not over time: the reporting interval is unknown, so an\naverage is the mean of the stored values and a sum adds readings, not elapsed time. A\nsum over a rate such as precipitation is arithmetically valid but is not an\naccumulation over the range.",
         "operationId" : "measurements",
         "parameters" : [ {
           "name" : "sensor",
@@ -39,7 +39,7 @@
         }, {
           "name" : "aggregation",
           "in" : "query",
-          "description" : "The statistic for the metric: min, max, sum or average. Omit it to list the readings themselves; repeat for several.",
+          "description" : "The statistic for the range: min, max, sum or average. Omit it for the average; repeat for several. Needs a date range: without one it is refused.",
           "required" : false,
           "schema" : {
             "type" : "array",
@@ -51,7 +51,7 @@
         }, {
           "name" : "from",
           "in" : "query",
-          "description" : "First UTC day of the range, included in full: a date such as 2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the latest data.",
+          "description" : "First UTC day of the range, included in full: a date such as 2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the latest values.",
           "required" : false,
           "schema" : {
             "type" : "string",
@@ -60,7 +60,7 @@
         }, {
           "name" : "to",
           "in" : "query",
-          "description" : "Last UTC day of the range, included in full through 23:59:59.999: a date, not a time. Send it with 'from'; send neither, or both blank, for the latest data.",
+          "description" : "Last UTC day of the range, included in full through 23:59:59.999: a date, not a time. Send it with 'from'; send neither, or both blank, for the latest values.",
           "required" : false,
           "schema" : {
             "type" : "string",
@@ -69,7 +69,7 @@
         } ],
         "responses" : {
           "200" : {
-            "description" : "The window used, and either the readings in it or one row per (sensor, metric, statistic) with data",
+            "description" : "The latest value of each (sensor, metric), or one row per (sensor, metric, statistic) with data in the range",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -83,7 +83,7 @@
             }
           },
           "400" : {
-            "description" : "A parameter this query does not take, a type that is not a metric name, a statistic that is not min, max, sum or average, an empty value for 'sensor', 'type' or 'aggregation', a date that is not a date or carries a time of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', or a range outside 1 to 30 days",
+            "description" : "A parameter this query does not take, a type that is not a metric name, a statistic that is not min, max, sum or average, 'aggregation' sent without a date range, an empty value for 'sensor', 'type' or 'aggregation', a date that is not a date or carries a time of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', or a range outside 1 to 30 days",
             "content" : {
               "application/problem+json" : {
                 "schema" : {
@@ -280,14 +280,6 @@
       "MeasurementsResponse" : {
         "type" : "object",
         "properties" : {
-          "from" : {
-            "type" : "string",
-            "format" : "date"
-          },
-          "to" : {
-            "type" : "string",
-            "format" : "date"
-          },
           "results" : {
             "type" : "array",
             "items" : {

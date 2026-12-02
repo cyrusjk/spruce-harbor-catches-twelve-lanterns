@@ -27,8 +27,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The success path of the query endpoint: what a caller gets for the seeded fixture, what the server
- * chose when the range was omitted, and where the day window puts a reading on a boundary.
+ * The success path of the query endpoint: what a caller gets for the seeded fixture, the average a
+ * range answers with when no statistic is named, the latest value of each series when no range is, and
+ * where the day window puts a reading on a boundary.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -65,7 +66,8 @@ class AggregationApiTests {
 
     @Test
     void reportsEverySensorAndEveryMetricWhenNoFilterIsGiven() throws Exception {
-        JsonNode body = aggregate("aggregation=average");
+        // no statistic named: the range answers with the average the requirement asks for
+        JsonNode body = aggregate("from=" + TODAY.minusDays(6) + "&to=" + TODAY);
         List<String> pairs = new ArrayList<>();
         body.get("results").forEach(row ->
                 pairs.add(row.get("sensor").asInt() + ":" + row.get("metric").asString()));
@@ -107,14 +109,15 @@ class AggregationApiTests {
 
     @Test
     void oneRowPerStatisticEvenWhenAStatisticIsRepeated() throws Exception {
-        JsonNode body = aggregate("sensor=1&type=temperature&aggregation=min&aggregation=MIN");
+        JsonNode body = aggregate("sensor=1&type=temperature&from=" + TODAY + "&to=" + TODAY
+                + "&aggregation=min&aggregation=MIN");
         assertEquals(1, body.get("results").size(), body.toString());
         assertEquals("min", body.get("results").get(0).get("statistic").asString());
     }
 
     @Test
     void servesAllFourStatisticsInOneCall() throws Exception {
-        JsonNode body = aggregate("sensor=1&type=temperature"
+        JsonNode body = aggregate("sensor=1&type=temperature&from=" + TODAY + "&to=" + TODAY
                 + "&aggregation=min&aggregation=max&aggregation=sum&aggregation=average");
         assertEquals(4, body.get("results").size(), body.toString());
         List<String> statistics = new ArrayList<>();
@@ -124,7 +127,8 @@ class AggregationApiTests {
 
     @Test
     void matchesLabelsIgnoringCase() throws Exception {
-        JsonNode body = aggregate("sensor=1&type=TEMPERATURE&aggregation=Average");
+        JsonNode body = aggregate("sensor=1&type=TEMPERATURE&aggregation=Average&from=" + TODAY
+                + "&to=" + TODAY);
         assertEquals(1, body.get("results").size(), body.toString());
         assertEquals("temperature", body.get("results").get(0).get("metric").asString());
     }
@@ -147,17 +151,41 @@ class AggregationApiTests {
     }
 
     @Test
-    void anchorsAnOmittedRangeToTheDayOfTheLatestReading() throws Exception {
-        String body = """
-                {"sensor":602,"type":"temperature","value":4.5,"recorded_at":"%s"}""".formatted(Instant.now());
-        mockMvc.perform(post("/measurements").contentType(APPLICATION_JSON).content(body))
+    void answersWithTheLatestValueOfEachSeriesWhenNoDateIsGiven() throws Exception {
+        // two readings of one series, five days apart: with no range the newer one alone is the answer
+        LocalDate older = TODAY.minusDays(5);
+        LocalDate newer = TODAY.minusDays(1);
+        Instant olderAt = older.atStartOfDay(ZoneOffset.UTC).toInstant().plusSeconds(60);
+        Instant newerAt = newer.atStartOfDay(ZoneOffset.UTC).toInstant().plusSeconds(60);
+        mockMvc.perform(post("/measurements").contentType(APPLICATION_JSON)
+                        .content("""
+                                {"sensor":602,"type":"temperature","value":4.5,"recorded_at":"%s"}""".formatted(olderAt)))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/measurements").contentType(APPLICATION_JSON)
+                        .content("""
+                                {"sensor":602,"type":"temperature","value":7.5,"recorded_at":"%s"}""".formatted(newerAt)))
                 .andExpect(status().isCreated());
 
-        JsonNode document = aggregate("sensor=602&aggregation=average");
+        JsonNode body = aggregate("sensor=602");
 
-        // no dates: the window is the single day the newest reading falls on, both ends included
-        assertEquals(TODAY.toString(), document.get("from").asString());
-        assertEquals(TODAY.toString(), document.get("to").asString());
+        // one point per series, not a day's history: the newest reading, with no window in the envelope
+        assertEquals(1, body.get("results").size(), body.toString());
+        JsonNode row = body.get("results").get(0);
+        assertEquals(7.5, row.get("value").asDouble(), 1e-9);
+        assertEquals(newerAt.toString(), row.get("recorded_at").asString());
+        assertTrue(body.get("from") == null && body.get("to") == null,
+                "the latest answer carries no window: " + body);
+        assertTrue(row.get("statistic") == null, "the latest value is not a statistic: " + row);
+    }
+
+    @Test
+    void rejectsAStatisticWithoutADateRange() throws Exception {
+        // a statistic is a statement about a range; over a single latest point there is nothing to compute
+        MvcResult result = mockMvc.perform(get("/measurements?sensor=1&aggregation=average"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        assertEquals("'aggregation' needs a date range: send 'from' and 'to', or omit it for the latest values",
+                JSON.readTree(result.getResponse().getContentAsString()).get("detail").asString());
     }
 
     @Test
@@ -167,14 +195,14 @@ class AggregationApiTests {
                 .andExpect(status().isBadRequest())
                 .andReturn();
         assertEquals("'to' was sent without 'from': the window has no defined start. Send both dates, "
-                        + "or neither for the latest data.",
+                        + "or neither for the latest values.",
                 JSON.readTree(onlyEnd.getResponse().getContentAsString()).get("detail").asString());
 
         MvcResult onlyStart = mockMvc.perform(get("/measurements?sensor=1&from=" + TODAY))
                 .andExpect(status().isBadRequest())
                 .andReturn();
         assertEquals("'from' was sent without 'to': the window has no defined end. Send both dates, "
-                        + "or neither for the latest data.",
+                        + "or neither for the latest values.",
                 JSON.readTree(onlyStart.getResponse().getContentAsString()).get("detail").asString());
     }
 
@@ -221,17 +249,21 @@ class AggregationApiTests {
     @Test
     void refusesToAnswerOverAReadingItCannotName() throws Exception {
         // a row no writer in this build would produce: the query must fail, not answer with less data.
-        // dated 2000 so no other test's window can see it.
+        // dated 2000 so no other test's window can see it, and removed afterwards because the
+        // unfiltered latest query would see it — a row this build cannot name poisons every later read
         Instant ancient = Instant.parse("2000-01-01T00:00:00Z");
         jdbc.update("INSERT INTO measurement (recorded_at, sensor_id, measurement_value, of) VALUES (?, 99, 5.0, 'Smog')",
                 OffsetDateTime.ofInstant(ancient, ZoneOffset.UTC));
-
-        MvcResult result = mockMvc.perform(get("/measurements?from=1999-12-31&to=2000-01-02&aggregation=average"))
-                .andExpect(status().isInternalServerError())
-                .andReturn();
-        JsonNode problem = JSON.readTree(result.getResponse().getContentAsString());
-        assertEquals("urn:problem-type:unreadable-data", problem.get("type").asString());
-        assertEquals(false, problem.get("retryable").asBoolean(), "a retry cannot fix stored data");
+        try {
+            MvcResult result = mockMvc.perform(get("/measurements?from=1999-12-31&to=2000-01-02&aggregation=average"))
+                    .andExpect(status().isInternalServerError())
+                    .andReturn();
+            JsonNode problem = JSON.readTree(result.getResponse().getContentAsString());
+            assertEquals("urn:problem-type:unreadable-data", problem.get("type").asString());
+            assertEquals(false, problem.get("retryable").asBoolean(), "a retry cannot fix stored data");
+        } finally {
+            jdbc.update("DELETE FROM measurement WHERE of = 'Smog'");
+        }
     }
 
     private static OffsetDateTime utc(Instant instant) {
@@ -246,7 +278,7 @@ class AggregationApiTests {
     }
 
     @Test
-    void listsTheReadingsThemselvesWhenNoStatisticIsAskedFor() throws Exception {
+    void averagesByDefaultWhenNoStatisticIsNamed() throws Exception {
         Instant at = Instant.now().minus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MILLIS);
         mockMvc.perform(post("/measurements").contentType(APPLICATION_JSON)
                         .content("""
@@ -256,22 +288,21 @@ class AggregationApiTests {
 
         JsonNode body = aggregate("sensor=603&type=humidity&from=" + day + "&to=" + day);
 
-        // the reading itself, in the POST vocabulary, not an aggregate over it
+        // a range answers with a statistic, and the statistic it answers with by default is the average
         assertEquals(day.toString(), body.get("from").asString());
         JsonNode results = body.get("results");
         assertEquals(1, results.size(), body.toString());
         JsonNode row = results.get(0);
         assertEquals(603, row.get("sensor").asInt());
-        assertEquals("humidity", row.get("type").asString());
+        assertEquals("humidity", row.get("metric").asString());
+        assertEquals("average", row.get("statistic").asString());
         assertEquals(42.5, row.get("value").asDouble(), 1e-9);
-        assertEquals(at.toString(), row.get("recorded_at").asString());
-        assertTrue(row.get("statistic") == null, "a reading has no statistic: " + row);
     }
 
     @Test
     void answersNotFoundWhenNoneOfTheNamedSensorsExists() throws Exception {
-        // the aggregate representation is of the same collection, so the same absence is a 404
-        MvcResult result = mockMvc.perform(get("/measurements?sensor=999&aggregation=average"))
+        // existence is a property of the data, so the absence does not depend on the mode
+        MvcResult result = mockMvc.perform(get("/measurements?sensor=999"))
                 .andExpect(status().isNotFound())
                 .andReturn();
 
@@ -281,13 +312,18 @@ class AggregationApiTests {
     }
 
     @Test
-    void listsTheReadingsOfEverySensorWhenNoFilterIsGiven() throws Exception {
+    void listsTheLatestValueOfEverySeriesWhenNoFilterIsGiven() throws Exception {
         JsonNode body = aggregate("");
 
-        assertTrue(body.get("results").size() > 0, body.toString());
+        List<String> pairs = new ArrayList<>();
         body.get("results").forEach(row -> {
             assertEquals(false, row.get("sensor") == null, row.toString());
+            assertEquals(false, row.get("type") == null, row.toString());
             assertEquals(false, row.get("recorded_at") == null, row.toString());
+            pairs.add(row.get("sensor").asInt() + ":" + row.get("type").asString());
         });
+        // one point per (sensor, metric): the seeded fixture alone is 3 sensors across its metrics
+        assertEquals(pairs.size(), new java.util.LinkedHashSet<>(pairs).size(), pairs.toString());
+        assertTrue(pairs.size() >= 24, pairs.toString());
     }
 }

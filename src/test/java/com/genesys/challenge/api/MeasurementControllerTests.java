@@ -11,33 +11,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * The window a query gets, as pure functions: the day the latest-data case resolves to, and the day
- * arithmetic and limits of a requested range. No context, no store.
+ * The window a query gets, as pure functions: the day arithmetic and limits of a requested range. No
+ * context, no store.
  */
 class MeasurementControllerTests {
 
-    private static final Instant NOW = Instant.parse("2026-12-01T12:00:00Z");
-    private static final Instant LATEST = Instant.parse("2026-11-30T06:00:00Z");
     private static final LocalDate TODAY = LocalDate.parse("2026-12-01");
-
-    @Test
-    void latestDataIsTheDayOfTheNewestReading() {
-        MeasurementController.Window window = MeasurementController.dayOf(LATEST, NOW);
-
-        assertEquals(LocalDate.parse("2026-11-30"), window.from());
-        assertEquals(LocalDate.parse("2026-11-30"), window.to());
-        assertEquals(Instant.parse("2026-11-30T00:00:00Z"), window.start());
-        // exclusive of the next midnight, so the whole of the 30th is covered
-        assertEquals(Instant.parse("2026-12-01T00:00:00Z"), window.end());
-    }
-
-    @Test
-    void latestDataIsTodayWhenNothingIsStored() {
-        MeasurementController.Window window = MeasurementController.dayOf(null, NOW);
-
-        assertEquals(TODAY, window.from());
-        assertEquals(TODAY, window.to());
-    }
 
     @Test
     void rejectsAStartWithoutAnEnd() {
@@ -47,7 +26,7 @@ class MeasurementControllerTests {
 
         assertEquals(HttpStatus.BAD_REQUEST, rejection.getStatusCode());
         assertEquals("'from' was sent without 'to': the window has no defined end. Send both dates, "
-                + "or neither for the latest data.", rejection.getReason());
+                + "or neither for the latest values.", rejection.getReason());
     }
 
     @Test
@@ -57,7 +36,7 @@ class MeasurementControllerTests {
 
         assertEquals(HttpStatus.BAD_REQUEST, rejection.getStatusCode());
         assertEquals("'to' was sent without 'from': the window has no defined start. Send both dates, "
-                + "or neither for the latest data.", rejection.getReason());
+                + "or neither for the latest values.", rejection.getReason());
     }
 
     @Test

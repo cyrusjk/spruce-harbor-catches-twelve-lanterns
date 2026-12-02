@@ -14,31 +14,40 @@ where no answer is possible, refuse rather than guess.
 ### 1. "Return the average value" against "min, max, sum or average"
 
 The brief asks for a query that returns **the average value** for the metrics, and in the same
-description names **min, max, sum or average** as the statistic. Both cannot be the whole truth.
+description names **min, max, sum or average** as the statistic. Both cannot be the whole truth, and the
+brief's own example settles which is the default: "give me the average temperature and humidity for
+sensor 1 in the last week" names a sensor, a span and the metrics, and asks for averages.
 
-- **Decision.** `aggregation` is a query parameter naming the statistic, with no default. Omitting it
-  returns the readings themselves, not an average and not a hard-wired statistic.
-- **Why.** A hard-wired average makes the other three statistics unreachable; a defaulted average
-  makes the readings unreachable and hides the fact that a projection was applied. With no default,
-  the caller has said what they want, and the response says what they got.
+- **Decision.** A query with a date range answers with **the average** when `aggregation` is omitted.
+  Naming a statistic overrides it; naming several asks for each.
+- **Why.** It is the reading the brief's example actually asks for, and it leaves every statistic
+  reachable: the default is one of the four, not a fifth behaviour. The response says which statistic it
+  applied (`statistic` on every row), so a caller who named none is not guessing what they got.
+- **Rejected.** No default, i.e. answering with the readings themselves: that satisfies neither sentence,
+  and it makes the answer to the brief's example query fail to be the average it asks for. A hard-wired
+  average: it makes the other three statistics unreachable.
 - **Rejected.** A separate `/measurements/aggregate` path: the brief never names an endpoint, and a
-  path for a projection of the same collection is exactly what the brief's own "one collection"
-  language does not ask for.
-- **Cost.** A caller reading only the "average value" sentence must add `aggregation=average`. This is
-  the one place the implementation knowingly does more than the narrow reading of the brief.
+  projection of the same collection is the same collection.
+- **`aggregation` without a range is refused** (`400`). The brief's interpretation note says so: "any
+  aggregations cannot be applied to a single metric point". A statistic over the one latest value of a
+  series has nothing to compute, and answering with that value under the name of a statistic would be a
+  lie about what was computed.
 
 ### 2. "A date range between one day and a month" against "if not specified, the latest data"
 
 Stated in one sentence as a range of one day to one month, and in the next as "the latest data" when
 no range is given. A range with no range is not a range.
 
-- **Decision.** No bounds means one day: the UTC day of the newest reading, or today when nothing is
-  stored. The response echoes `from`/`to`, so the caller sees the window that was used.
-- **Why.** It keeps the window a whole number of days (the only unit the brief mentions), it answers
-  "the latest data" with data and not with a schema, and the echo makes the choice visible.
-- **Rejected.** Returning only the newest reading (not a day, and "latest data" would then mean one
-  row); "now minus one day" (a rolling 24 h is not a day of days); inventing the missing end of a
-  one-sided range.
+- **Decision.** No dates means the **latest value of each series**: for every (sensor, metric) the
+  filters select, the newest reading of that series, with the instant it was taken. One row per series,
+  no window in the response, because no window was used.
+- **Why.** "The latest data" is a different question from "a statistic over a range", not the same
+  question with a default range. One point per series is what "latest" means for a series: the day of
+  the newest reading would answer with a day's history, and would make the answer's size depend on the
+  reporting interval, which the brief says nothing about.
+- **Rejected.** The UTC day of the newest reading (the previous behaviour): it is a window the caller did
+  not ask for, and it returns many readings where "latest" asks for one. "Now minus one day": a rolling
+  24 h is not a day of days. Inventing the missing end of a one-sided range.
 
 ### 3. "One day to a month"
 
@@ -71,13 +80,13 @@ named id has no data.
   that hold no reading is a `404`; naming a mix answers for the ids that do and ignores the rest.
   Negative ids are logged with a `WARN` and treated as ids that do not exist.
 - **Why.** A `404` when nothing named can exist distinguishes "you named sensors that do not exist"
-  from "the sensors exist but hold nothing in this window" — the second is a legitimate empty result
+  from "the sensors exist but hold nothing" — the second is a legitimate empty result
   and the first is not. The brief itself asks for "404 if not" on a query (`PLAN.md`), so the status
   is not invented, only the definition of existence is. A mix still has an answer to give, so refusing
   it would throw away data the caller asked for. A negative id is not a fixable typo (the write path
   refuses one), so it is not a `400`; it is an id that cannot exist, and logging it is how an operator
   learns a client is sending one.
-- **Rejected.** An empty `200` for an unknown id (indistinguishable from "no data in the window");
+- **Rejected.** An empty `200` for an unknown id (indistinguishable from "no reading in the window");
   a `400` (the id is well-formed; its existence is a property of the data); a sensor table (a registry
   the brief does not ask for, with a lifecycle nothing would maintain).
 

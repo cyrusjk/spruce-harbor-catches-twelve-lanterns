@@ -35,19 +35,15 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * The measurements collection: {@code POST} records one reading, {@code GET} answers with the readings
- * the query selects, or — when the caller names a statistic — one aggregate per (sensor, metric).
- * Omitted sensor/type mean "all". Both bounds are dates, and both days are covered in full; the window
- * is 1 to 30 days counting both ends. With neither date the answer covers the day of the newest
- * reading — the latest data. One date alone is refused: the other end is undefined, so there is no
- * answer to give.
+ * The measurements collection: {@code POST} records one reading; {@code GET} answers with the latest
+ * value of each (sensor, metric) or, given a date range, with a statistic of it over that range.
  */
 @Slf4j
 @RestController
 @RequestMapping("/measurements")
 public class MeasurementController {
 
-    /** Both bounds are whole days and both are included, so one day is the shortest window. */
+    /** Both bounds are whole days and both are included, so one day is the shortest window and 30 the longest. */
     private static final long LONGEST_DAYS = 30;
 
     /** The epoch as a date: no reading predates it, so no window may start before it. */
@@ -115,24 +111,25 @@ public class MeasurementController {
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id));
     }
 
-    /** The projection of the same collection: one row per (sensor, metric, statistic) with data in the
-     * window. This is the handler the document is generated from — it takes every query parameter, so
-     * the single published {@code GET /measurements} operation lists all five. The readings handler is
-     * hidden: OpenAPI has one operation per path and method, and both shapes are already published as
-     * the {@code oneOf} body here.
+    /**
+     * Two answers from one collection, chosen by the dates. With no range: the newest reading of every
+     * (sensor, metric) the filters select — "the latest data" the brief asks for when no range is given,
+     * one point per series rather than a day's history. With a range: one statistic per
+     * (sensor, metric), average unless the caller names another.
      */
-    @Operation(operationId = "measurements", summary = "List measurements, or aggregate them by sensor and metric",
+    @Operation(operationId = "measurements", summary = "The latest values, or a statistic over a date range",
             description = """
-                    A query defines four things, each with the answer the requirement asks for:
+                    Two answers from one collection, chosen by the dates.
+                    With no from/to: the latest value of every (sensor, metric) the filters select — the
+                    newest reading of that series, whatever day it was taken on, with the instant it was
+                    taken. 'aggregation' is refused here: a statistic over a single point has nothing to
+                    compute.
+                    With from and to: one row per (sensor, metric, statistic) over the range, of average
+                    when 'aggregation' is omitted.
                     sensor: one or more ids, one 'sensor' per id. Omit it for every sensor.
                     type: the metrics to include, such as temperature and humidity. Omit for every metric.
-                    aggregation: the statistic for the metric, min, max, sum or average. Omit it and the
-                    readings themselves are returned; send it and one row per (sensor, metric, statistic)
-                    is returned instead.
-                    from and to: a date range between one day and one month, both days included in full.
-                    With neither date the latest data is queried, which is the day of the newest reading.
-                    Returns the range the answer covers, so a caller who sent neither date can see what
-                    was used, plus either the readings or the statistics.
+                    aggregation: the statistic for the range, min, max, sum or average. Omit it for the
+                    average; repeat it for several.
                     Dates, not times: from and to are whole days such as 2026-11-30, and both are included
                     in full, so to covers its day through 23:59:59.999. Days are UTC days: a reading at
                     2026-11-30T23:00:00+02:00 falls on 2026-11-30 in UTC only once that local day has passed.
@@ -143,15 +140,16 @@ public class MeasurementController {
                     sum over a rate such as precipitation is arithmetically valid but is not an
                     accumulation over the range.""")
     @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "The window used, and either the readings in "
-                    + "it or one row per (sensor, metric, statistic) with data",
+            @ApiResponse(responseCode = "200", description = "The latest value of each (sensor, metric), "
+                    + "or one row per (sensor, metric, statistic) with data in the range",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(oneOf = {MeasurementsResponse.class, AggregateResponse.class}))),
             @ApiResponse(responseCode = "400", description = "A parameter this query does not take, a "
-                    + "type that is not a metric name, a statistic that is not min, max, sum or average, an "
-                    + "empty value for 'sensor', 'type' or 'aggregation', a date that is not a date or carries a time "
-                    + "of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', "
-                    + "or a range outside 1 to 30 days",
+                    + "type that is not a metric name, a statistic that is not min, max, sum or average, "
+                    + "'aggregation' sent without a date range, an empty value for 'sensor', 'type' or "
+                    + "'aggregation', a date that is not a date or carries a time of day, only one of "
+                    + "'from' and 'to', either sent more than once, 'to' before 'from', or a range outside "
+                    + "1 to 30 days",
                     content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "404", description = "None of the requested sensors has any "
                     + "reading, so there is nothing to answer with",
@@ -162,66 +160,28 @@ public class MeasurementController {
             @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
                     + "answer; the same request may succeed if retried",
                     content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
-    @GetMapping(params = "aggregation")
-    public AggregateResponse aggregates(
+    @GetMapping
+    public MeasurementQueryResult measurements(
             @Parameter(description = "One or more sensor ids, one 'sensor' per id such as "
                     + "'sensor=1&sensor=2'. Omit the parameter to include every sensor.")
             @RequestParam(name = "sensor", required = false) List<Integer> sensor,
             @Parameter(description = "The metrics to include, by name such as temperature and "
                     + "humidity; omit for every metric. Repeat for several.")
             @RequestParam(name = "type", required = false) List<String> metric,
-            @Parameter(description = "The statistic for the metric: min, max, sum or average. Omit it to "
-                    + "list the readings themselves; repeat for several.")
+            @Parameter(description = "The statistic for the range: min, max, sum or average. Omit it "
+                    + "for the average; repeat for several. Needs a date range: without one it is refused.")
             @RequestParam(name = "aggregation", required = false) List<String> aggregation,
             @Parameter(description = "First UTC day of the range, included in full: a date such as "
-                    + "2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the latest data.")
+                    + "2026-11-30, no time of day. Send it with 'to'; send neither, or both blank, for the "
+                    + "latest values.")
             @RequestParam(name = "from", required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @Parameter(description = "Last UTC day of the range, included in full through 23:59:59.999: a "
-                    + "date, not a time. Send it with 'from'; send neither, or both blank, for the latest data.")
+                    + "date, not a time. Send it with 'from'; send neither, or both blank, for the latest "
+                    + "values.")
             @RequestParam(name = "to", required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             HttpServletRequest request) {
-
-        Query query = query(sensor, metric, from, to, request);
-
-        List<MetricAggregate> rows = store.aggregate(query.sensors(), query.metrics(),
-                query.window().start(), query.window().end(), statistics(aggregation));
-
-        return new AggregateResponse(query.window().from(), query.window().to(), rows.stream()
-                .map(row -> new AggregateResult(row.sensor_id(), named(row.metric()),
-                        row.aggregation().label, row.value()))
-                .toList());
-    }
-
-    @Operation(hidden = true)
-    @GetMapping(params = "!aggregation")
-    public MeasurementsResponse measurements(
-            @RequestParam(name = "sensor", required = false) List<Integer> sensor,
-            @RequestParam(name = "type", required = false) List<String> metric,
-            @RequestParam(name = "from", required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(name = "to", required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            HttpServletRequest request) {
-
-        Query query = query(sensor, metric, from, to, request);
-
-        return new MeasurementsResponse(query.window().from(), query.window().to(),
-                store.find(query.sensors(), query.metrics(), query.window().start(), query.window().end())
-                        .stream()
-                        .map(row -> new MeasurementResult(row.sensor_id(), named(row.metric()),
-                                row.value(), row.recorded_at()))
-                        .toList());
-    }
-
-    /**
-     * Everything both representations ask before they differ: the parameter checks, the sensors, the
-     * window and the metric names. One resolver, so a refusal cannot be fixed in one shape and left
-     * broken in the other.
-     */
-    private Query query(List<Integer> sensor, List<String> metric, LocalDate from, LocalDate to,
-                        HttpServletRequest request) {
 
         // a list of ids has no single value to test, and no ids means all sensors, which the
         // requirement asks for; a blank metric or statistic is a mistake, not a request for everything
@@ -231,8 +191,7 @@ public class MeasurementController {
         // a one-sided range has no answer to give: refuse it before the store is asked anything
         requireBothOrNeither(from, to);
 
-        // the parameter's absence means all sensors; a blank one is refused above, so every element of
-        // a present list is an id
+        // a blank 'sensor' is refused above, so a list here holds ids and only ids
         List<Integer> sensors = null == sensor ? List.of() : sensor;
         List<Integer> negative = sensors.stream().filter(id -> id < 0).toList();
         if (!negative.isEmpty()) {
@@ -248,25 +207,44 @@ public class MeasurementController {
                     "no readings exist for any of the sensors " + sensors);
         }
 
-        // only a request with no range at all needs the newest reading, and only it pays for the query
-        Window window = null == from
-                ? dayOf(store.latestRecordedAt(), Instant.now(clock))
-                : window(from, to);
-
         List<String> metrics = null == metric ? List.of()
                 : metric.stream().map(MeasurementController::asOf).map(of -> of.label).toList();
 
-        return new Query(sensors, metrics, window);
+        // no range: the newest reading of each series, and a statistic over one point has nothing to compute
+        if (null == from) {
+            requireNoStatisticWithoutRange(aggregation);
+            return new MeasurementsResponse(store.latest(sensors, metrics).stream()
+                    .map(row -> new MeasurementResult(row.sensor_id(), named(row.metric()),
+                            row.value(), row.recorded_at()))
+                    .toList());
+        }
+
+        Window window = window(from, to);
+        // a range answers with a statistic; with none named, the average the requirement asks for
+        List<Aggregation> requested = null == aggregation
+                ? List.of(Aggregation.Average)
+                : statisticsOf(aggregation);
+
+        List<MetricAggregate> rows = store.aggregate(
+                sensors, metrics, window.start(), window.end(), requested);
+
+        return new AggregateResponse(window.from(), window.to(), rows.stream()
+                .map(row -> new AggregateResult(row.sensor_id(), named(row.metric()),
+                        row.aggregation().label, row.value()))
+                .toList());
     }
 
     /**
-     * The window a request that names no range gets: the latest data, which is the single day the newest
-     * reading falls on, or today's when the store holds nothing. One day is always inside the allowed
-     * span, so there is nothing to validate. Days are UTC days.
+     * A statistic says what to compute over a range. With no range the answer is one point per series,
+     * so asking for one is a mistake rather than a silent no-op.
      */
-    static Window dayOf(Instant latest, Instant now) {
-        LocalDate day = (null == latest ? now : latest).atZone(ZoneOffset.UTC).toLocalDate();
-        return new Window(day, day);
+    private static void requireNoStatisticWithoutRange(List<String> aggregation) {
+        if (null == aggregation) {
+            return;
+        }
+        log.warn("rejected query: 'aggregation' sent without a date range");
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "'aggregation' needs a date range: send 'from' and 'to', or omit it for the latest values");
     }
 
     /**
@@ -310,7 +288,7 @@ public class MeasurementController {
         log.warn("rejected date window: '{}' sent without '{}'", sent, missing);
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "'" + sent + "' was sent without '" + missing + "': the window has no defined " + end
-                        + ". Send both dates, or neither for the latest data.");
+                        + ". Send both dates, or neither for the latest values.");
     }
 
     /**
@@ -321,7 +299,7 @@ public class MeasurementController {
     private static void requireNoBlankValues(HttpServletRequest request) {
         requireNotBlank(request, "sensor", "omit it to include every sensor");
         requireNotBlank(request, "type", "omit it to mean every metric");
-        requireNotBlank(request, "aggregation", "omit it to list the readings themselves");
+        requireNotBlank(request, "aggregation", "omit it to mean the average over the range");
     }
 
     private static void requireNotBlank(HttpServletRequest request, String name, String ifOmitted) {
@@ -355,7 +333,7 @@ public class MeasurementController {
      * A bound sent twice is two different windows and no way to choose between them. Spring binds the
      * first value of a repeated name and drops the rest, so without this check the second value would
      * be silently ignored and the answer would describe a window the caller did not unambiguously ask
-     * for. The repeatable parameters are the other four; these two are one date each.
+     * for. The repeatable parameters are the other three; these two are one date each.
      */
     private static void requireSingleValues(HttpServletRequest request) {
         for (String name : SINGLE_VALUED_PARAMETERS) {
@@ -373,7 +351,7 @@ public class MeasurementController {
     private static String named(String metric) {
         Optional<Measurement.Of> of = Measurement.Of.byLabel(metric);
         if (of.isEmpty()) {
-            log.error("rejected an aggregate over an unknown stored metric: '{}'", metric);
+            log.error("rejected a query over an unknown stored metric: '{}'", metric);
             throw new Store.CorruptDataException("the store holds a metric this build cannot name: " + metric);
         }
         return of.get().label;
@@ -400,15 +378,8 @@ public class MeasurementController {
         return aggregation.get();
     }
 
-    private static List<Aggregation> statistics(List<String> names) {
+    private static List<Aggregation> statisticsOf(List<String> names) {
         return names.stream().map(MeasurementController::statistic).distinct().toList();
-    }
-
-    /**
-     * What both representations read the same way: the sensors and metric names to filter on, already
-     * normalised to the labels the store keeps, and the window resolved to instants.
-     */
-    record Query(List<Integer> sensors, List<String> metrics, Window window) {
     }
 
     /**

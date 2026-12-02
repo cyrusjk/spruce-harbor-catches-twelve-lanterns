@@ -1,11 +1,12 @@
 # Weather metrics service
 
-A REST API that takes readings from weather sensors and answers aggregate queries over them:
-min, max, sum or average of one or more metrics for one or more sensors across a range of days.
+A REST API that takes readings from weather sensors and answers queries over them: the latest value
+of each (sensor, metric), or min, max, sum or average of one or more metrics for one or more sensors
+across a range of days.
 
 ```
 POST /measurements             record one reading of one metric from one sensor
-GET  /measurements             the readings themselves, or min/max/sum/average of them per sensor and metric
+GET  /measurements             the latest value of each series, or min/max/sum/average over a range of days
 ```
 
 Spring Boot 4.2, Java 25, H2 in memory, no UI. The database is rebuilt on every boot, so the
@@ -16,9 +17,10 @@ service always starts with data and never keeps it.
 - **Ingest.** One reading per request: a sensor id, a metric name, a value and the instant it was
   observed. The id is server-assigned. There is no batch form and no update path — a correction
   would be indistinguishable from a new value, so a repeated reading is refused instead.
-- **Query.** Aggregates per `(sensor, metric, statistic)` over a window of whole UTC days, from one
-  day to one month. With no dates given, the answer covers the latest data — the day of the newest
-  reading. A `(sensor, metric, statistic)` with no readings in the window is absent, not zero.
+- **Query.** With no dates, the latest value of every `(sensor, metric)` the filters select: the newest
+  reading of that series, one point per series. With a window of whole UTC days, one row per
+  `(sensor, metric, statistic)` — from one day to one month, the average unless `aggregation` names
+  another. A `(sensor, metric)` with no readings in the window is absent, not zero.
 - **Out of scope by the brief:** authentication, a sensor registry, deletion, and any notion of a
   reporting interval. Statistics are therefore over readings, not over time: `average` is the mean
   of the stored values, and `sum` adds readings rather than elapsed time.
@@ -82,29 +84,41 @@ second is refused as a duplicate. Sub-millisecond weather data is not a case thi
 ### `GET /measurements`
 
 ```sh
-# the readings themselves
+# the latest value of every series
+curl 'http://localhost:8080/measurements?sensor=1&type=temperature'
+
+# a range of days: the average when no statistic is named
 curl 'http://localhost:8080/measurements?sensor=1&type=temperature&from=2026-11-30&to=2026-11-30'
 
-# the same days, aggregated: a representation of the same collection, chosen by one parameter
-curl 'http://localhost:8080/measurements?sensor=1&type=temperature&aggregation=average'
+# the same range, overridden to another statistic
+curl 'http://localhost:8080/measurements?sensor=1&type=temperature&from=2026-11-30&to=2026-11-30&aggregation=max'
 ```
 
 | parameter | meaning |
 |---|---|
 | `sensor` | repeatable, one `sensor` per id; omit the parameter for all sensors, and send a value each time it appears |
 | `type` | repeatable metric name; omit for all |
-| `aggregation` | `min`, `max`, `sum` or `average`; repeatable. Omit it to get the readings themselves |
+| `aggregation` | `min`, `max`, `sum` or `average`; repeatable. Omit it for the average. Needs `from` and `to` |
 | `from` | first UTC day, included in full; a date such as `2026-11-30`, no time of day; send it with `to`, once |
 | `to` | last UTC day, included in full through `23:59:59.999`; a date, not a time; send it with `from`, once |
 
-One collection, two representations: without `aggregation` the response carries the readings in the
-window, and naming a statistic replaces them with one row per (sensor, metric, statistic). There is no
-separate `/aggregate` path, because a query that asks for no aggregate is still a query of this
-collection. The two shapes carry the same `from`/`to`/`results` envelope and are told apart by their
-rows (`type`/`value`/`recorded_at` versus `metric`/`statistic`/`value`), not by a discriminator field.
-The endpoint is dispatched on whether `aggregation` was sent — one handler returns the readings, one
-returns the statistics — but OpenAPI carries one operation per path and method, so the document
-publishes a single `GET /measurements` whose `200` body is a `oneOf` of the two shapes.
+Two answers from one collection, chosen by the dates. With no `from`/`to`: the latest value of every
+(sensor, metric) the filters select — the newest reading of that series, whatever day it was taken on.
+One point per series, so a sensor reporting every minute and one reporting daily are both one row, and
+each row's `recorded_at` is the instant of the reading that answered. No window is involved and none is
+reported. `aggregation` with no range is a `400`: a statistic over a single point has nothing to compute.
+
+With `from` and `to`: one row per (sensor, metric, statistic) over the range, and the range is echoed
+back as `from`/`to`. With no statistic named the answer is the **average** — the brief's "the
+application should return the average value for these metrics", and its example query names a sensor, a
+span and the metrics while asking for averages. `aggregation` overrides that with `min`, `max`, `sum` or
+`average` itself, and repeating it asks for several in one call.
+
+The two shapes are told apart by their rows — `type`/`value`/`recorded_at` for a latest value,
+`metric`/`statistic`/`value` for a statistic — not by a discriminator field. There is no separate
+`/aggregate` path: the brief never names an endpoint, and a projection of the same collection is the
+same collection. OpenAPI carries one operation per path and method, so the document publishes a single
+`GET /measurements` whose `200` body is a `oneOf` of the two shapes.
 
 The bounds are dates, so a window is a whole number of days: `from` starts at `00:00:00.000` and `to`
 runs to the end of its own day, both in UTC. Both ends are included, so `from=2026-11-30&to=2026-12-01`
@@ -114,10 +128,10 @@ Both bounds or neither. One bound alone is refused with a `400` saying the windo
 or end, because the brief defines only "a range" and "not specified" and says nothing about inventing
 the other end. A bound sent twice is refused as well: one date cannot say which end it is, and taking
 the first would silently drop the second. A blank bound counts as absent, so `from=&to=` asks for the
-default while `from=&to=2026-11-30` is one bound alone. A blank `sensor`, `type` or `aggregation`, in contrast, is a `400`:
-omitting them means "all sensors", "all metrics" and "the readings themselves", and an empty value is a client
-mistake rather than that request. A parameter the query does not take is refused too, as an unknown
-body attribute is.
+latest values while `from=&to=2026-11-30` is one bound alone. A blank `sensor`, `type` or
+`aggregation`, in contrast, is a `400`: omitting them means "all sensors", "all metrics" and "the
+average over the range", and an empty value is a client mistake rather than that request. A parameter
+the query does not take is refused too, as an unknown body attribute is.
 
 A `sensor` id names a sensor, and existence is defined by the data: there is no sensor registry, so a
 sensor exists while at least one reading is stored for it. Naming only ids that hold no reading is a
@@ -127,19 +141,17 @@ is treated as an id that does not exist, and the query is logged with a `WARN` l
 it was sent. The brief does not say what should happen when a named sensor has no data; this is the
 choice this service makes, and it is recorded in [DECISIONS.md](DECISIONS.md).
 
-When neither bound is given the answer is the latest data: the single day of the newest reading, or
-today when nothing is stored. The response echoes the days it used, so a caller who sent no range can
-still tell what was covered:
+With no bound the answer is the latest value of each series, one point each, and there is no window to
+echo:
 
 ```json
-{"from":"2026-11-30","to":"2026-11-30",
- "results":[{"sensor":1,"type":"temperature","value":12.500000,"recorded_at":"2026-11-30T10:00:00Z"}]}
+{"results":[{"sensor":1,"type":"temperature","value":12.500000,"recorded_at":"2026-11-30T10:00:00Z"}]}
 ```
 
-A row in that form speaks the vocabulary of the POST body, so a listed reading can be sent as a POST
+A row in that form speaks the vocabulary of the POST body, so a latest value can be sent back as a POST
 body without reshaping it. `value` is the stored column, whose scale is six decimal places, so a
 reading recorded as `12.5` is listed as `12.500000`; sending that back unchanged is accepted, and is a
-`409` if it is the same instant. With a statistic the rows are aggregates instead:
+`409` if it is the same instant. With a range the rows are statistics instead, and the range is echoed:
 
 ```json
 {"from":"2026-11-30","to":"2026-11-30",
@@ -153,7 +165,8 @@ YAML instead. That exact media type is the only one accepted — `text/yaml` and
 a `406` — and the POST response is a YAML mapping too (`---` then `id: 17281`).
 
 What is valid YAML here is only what the document says: a top-level mapping of `from`, `to` and
-`results`, a list of mappings with the same keys the JSON has, and the same value shapes — numbers
+`results` — or of `results` alone when the answer is the latest values — a list of mappings with the
+same keys the JSON has, and the same value shapes — numbers
 unquoted, dates and instants quoted so they arrive as text and not as YAML timestamps. The YAML is
 generated by Jackson from the same records, so a key that appears in one representation appears in the
 other, and the decimal scale is preserved (`12.500000`, `10.3228000000000000`). Key order and quoting
@@ -216,7 +229,7 @@ retrying will reproduce it. The codes: `invalid-value`, `invalid-parameter`, `un
 
 | status | when |
 |---|---|
-| `400` | unreadable body, unknown attribute, value of the wrong JSON type, unknown query parameter, a value the field cannot hold, a rule broken (range, value precision, future `recorded_at`, epoch bound, window length, one bound without the other, a bound sent twice), or a date that is the right shape but not a day the calendar has (`2026-02-31` says so, and how long the month is) |
+| `400` | unreadable body, unknown attribute, value of the wrong JSON type, unknown query parameter, a blank `sensor`/`type`/`aggregation`, a value the field cannot hold, a rule broken (range, value precision, future `recorded_at`, epoch bound, window length, one bound without the other, a bound sent twice, `aggregation` without a date range), or a date that is the right shape but not a day the calendar has (`2026-02-31` says so, and how long the month is) |
 | `404` | no such path, or none of the named sensors has any reading |
 | `405` | the path exists, the method does not |
 | `409` | the reading already exists — the detail names the sensor, metric and instant; send a different `recorded_at`, since retrying cannot help |
@@ -231,12 +244,9 @@ the unlabelled `500` a catch-all alone would produce. Nothing about an outage is
 
 ### Known gaps
 
-- **No paging or cap on the readings representation.** A query may cover 30 days for every sensor and
-  every metric, and the whole list is built in memory and returned in one response: about 17,000 rows
-  and 1.5 MB for the fixture's three sensors, in roughly 0.1 s (the exact count moves with the last
-  partial day the fixture holds). The brief asks for neither a page nor a cap, so neither is invented —
-  but this is a gap, not a decision: a deployment would add `limit`/`after` and a maximum row count.
-  Aggregates are bounded by (sensor, metric, statistic) and are unaffected.
+- **Every answer is bounded.** The latest values are one row per (sensor, metric); a range is one row
+  per (sensor, metric, statistic), at most four times as many. Nothing here grows with the number of
+  readings in the window, so the brief's silence on paging needs no invention.
 - **No sensor registry.** Existence is inferred from readings (above), so a sensor that stops
   reporting is indistinguishable from one that never did, and an id that has no readings yet is a
   `404` even when the fleet has such a sensor.
@@ -249,7 +259,7 @@ the unlabelled `500` a catch-all alone would produce. Nothing about an outage is
 ```
 measurement ──> controller ──> Store interface ──> H2Store ──> JDBC
                 (HTTP, JSON,      (readings in,     (SQL,
-                 validation)       aggregates out)   classification)
+                 validation)       values out)       classification)
 ```
 
 - **`api`** — the two endpoints, the request record with its field rules, the response records, the
@@ -281,7 +291,7 @@ DECISIONS.md                       the brief's conflicts and the choices made wh
 
 ### Notes
 
-- **One store interface, one implementation.** `Store` owns add/latest/existence/aggregate/find, `H2Store` is
+- **One store interface, one implementation.** `Store` owns add/latest/existence/aggregate, `H2Store` is
   chosen by `store.type`. The SQL is ANSI enough to move to Postgres or a time-series database without
   touching the controller.
 - **A store failure says what it is.** Three exceptions leave the interface: `TransientException`
@@ -289,9 +299,9 @@ DECISIONS.md                       the brief's conflicts and the choices made wh
   500 `unreadable-data`), and `FailureException` (the store could not do the work for a reason no
   retry fixes — a rejected statement, a schema mismatch — 500 `store-failure`). A broken query is not
   reported as damaged rows.
-- **Every read is indexed.** The unique constraint leads with `sensor_id`, so it cannot serve the two
-  reads that filter on time alone: a range scan for an aggregate, and `MAX(recorded_at)` for the
-  default window. The schema adds an index on `recorded_at` for both.
+- **Every read is indexed.** The unique constraint leads with `sensor_id`, so it serves a lookup by
+  sensor but not the reads that filter on time alone: a range scan for an aggregate, and the anti-join
+  that finds each series' newest reading. The schema adds an index on `recorded_at` for both.
 - **Validation is explicit at the boundary.** Ranges live on `Measurement.Of`, so a metric carries its
   own unit, published name and bounds; the controller applies them and the API document quotes them.
 - **Precision is stated, not silently applied.** One column carries every metric, so its scale is set
@@ -326,15 +336,15 @@ DECISIONS.md                       the brief's conflicts and the choices made wh
 | class | what it pins | context |
 |---|---|---|
 | `InputMeasurementTests` | every field rule of the request body, with a pinned clock | none |
-| `MeasurementControllerTests` | the days a query gets: each default, one and thirty days, and the inclusive ends | none |
+| `MeasurementControllerTests` | the days a query gets: one and thirty days, the inclusive ends, and the refusals | none |
 | `MeasurementTests` | the bounds of every metric, inclusive and one step past, and the numbers themselves | none |
-| `H2StoreTests` | the store on its own database: ids, duplicates, filters, the empty table, the sensors that have readings, the script guards, the readings as stored, and the classification of every driver failure | H2 only |
+| `H2StoreTests` | the store on its own database: ids, duplicates, filters, the empty table, the sensors that have readings, the script guards, the newest reading of each series, and the classification of every driver failure | H2 only |
 | `OpenApiConfigurationTests` | the document customizers against hand-built documents | none |
 | `StrictJsonConfigurationTests` | the mapper rules without a context: a quoted number and an epoch `recorded_at` are refused, the declared types read | none |
 | `ErrorContractTests` | the error contract itself: `type`, `retryable`, `error_id`, `store-failure` against `unreadable-data`, the wording of a refused field | none |
 | `MeasurementApiTests` | the HTTP plumbing: body binding, ProblemDetail shape, 409 naming the sensor, parameter conversion, a repeated bound, a day the calendar does not have, a sensor that has no readings, a quoted or fractional integer, a number too large for its field, an epoch where an instant belongs, an unknown query parameter | Boot |
-| `AggregationApiTests` | the query's success path: filters, statistics, the readings themselves when no statistic is asked for, the echoed days, a refused time of day, a 404 for a sensor with no readings | Boot |
-| `EmptyStoreApiTests` | a fresh deployment with no readings, where "the latest data" is today and a named sensor answers `404` | Boot |
+| `AggregationApiTests` | the query's success path: filters, statistics, the average a range answers with by default, the latest value of each series, a refused statistic without a range, the echoed days, a refused time of day, a 404 for a sensor with no readings | Boot |
+| `EmptyStoreApiTests` | a fresh deployment with no readings: an empty set of series, and a named sensor answering `404` | Boot |
 | `ChallengeApplicationTests` | the context boots and runs on the wall clock | Boot |
 | `OpenApiDocumentTests` | boots the app, asserts the published allowed values, writes `openapi.json` | Boot |
 
@@ -346,7 +356,7 @@ racing one row.
 | integration class | what it pins | context |
 |---|---|---|
 | `MeasurementHttpIntegrationTests` | recording and refusing readings over HTTP, two concurrent writes of one reading resolving to a single winner, and the `WARN` a negative sensor id is logged with | Boot + port |
-| `AggregationHttpIntegrationTests` | the seeded fixture as a client receives it: 24 pairs, the chosen day, four statistics, the readings themselves, the last millisecond of a day | Boot + port |
+| `AggregationHttpIntegrationTests` | the seeded fixture as a client receives it: 24 series at their latest value, the average a range answers with, four statistics, a refused statistic without a range, the last millisecond of a day | Boot + port |
 | `ServletContainerIntegrationTests` | what the container rejects before the app sees it, and `application/problem+json` on every error | Boot + port |
 | `OpenApiHttpIntegrationTests` | the document and the UI redirect as served over HTTP | Boot + port |
 
@@ -354,10 +364,10 @@ A rule sits with the code that owns it — the field rules on the request record
 function — so the tests that can run without a web context do, a web context is only paid for where
 the web layer is what is under test, and a real port only where the container or the socket is.
 
-Coverage is measured, not asserted: line 487 of 490 (99.4%), the three uncovered lines being `main()`
-and one `return null` in the error advice that no input reaches; branch 232 of 257 (90.3%), where the
+Coverage is measured, not asserted: line 479 of 482 (99.4%), the three uncovered lines being `main()`
+and one `return null` in the error advice that no input reaches; branch 231 of 255 (90.6%), where the
 uncovered half of each pair is the side a request never takes. Mutation testing (`pitest`) rewrites
-the bytecode and checks the suite notices: **239 mutants, 239 killed**, with none surviving or left
+the bytecode and checks the suite notices: **234 mutants, 234 killed**, with none surviving or left
 uncovered. `.github/workflows/build.yml` runs the build on JDK 25 and fails if the regenerated
 `openapi.json` differs from the committed one, and attaches the JaCoCo report as the `jacoco`
 artifact. Mutation testing is too slow for a push, so `.github/workflows/pitest.yml` runs it nightly
@@ -375,13 +385,14 @@ The brief asks for four things of a query, and each is answered as stated:
 
 | requirement | implementation |
 |---|---|
-| "One or more (or all sensors) to include in results" | repeatable `sensor`; omitted or empty means all; ids that hold no reading are a `404`, or ignored when others hold one |
-| "The metrics … the average value for these metrics" | repeatable `type`; `aggregation=average` for the mean the brief asks for — omitting `aggregation` returns the readings themselves |
-| "The statistic for the metric: min, max, sum or average" | repeatable `aggregation`, one row per statistic |
-| "A date range (between one day and a month, if not specified, the latest data)" | `from` and `to` as UTC days, 1–30 inclusive; neither means the day of the newest reading |
+| "One or more (or all sensors) to include in results" | repeatable `sensor`, one id per occurrence; omit the parameter for all; ids that hold no reading are a `404`, or ignored when others hold one |
+| "The metrics … the average value for these metrics" | repeatable `type`; a date range answers with the average when `aggregation` is omitted, which is what the brief's own example asks for |
+| "The statistic for the metric: min, max, sum or average" | `aggregation` overrides the default and is repeatable, one row per statistic; refused without a range, where there is nothing to compute |
+| "A date range (between one day and a month, if not specified, the latest data)" | `from` and `to` as UTC days, 1–30 inclusive; neither means the latest value of each (sensor, metric), one point per series |
 
 Ingest is one reading per request with a server-assigned id. Four choices the brief leaves open are
-decided here and documented above: both bounds or neither, a blank `type`/`aggregation` is a `400`,
+decided here and documented above: both bounds or neither, a blank `sensor`/`type`/`aggregation` is a
+`400`,
 days are UTC, and a sensor exists while readings are held for it.
 
 ## How prompting was used

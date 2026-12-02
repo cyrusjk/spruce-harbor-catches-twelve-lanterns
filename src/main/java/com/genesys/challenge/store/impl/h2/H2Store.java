@@ -97,15 +97,27 @@ public class H2Store implements Store {
     }
 
     @Override
-    public Instant latestRecordedAt() {
+    public List<StoredMeasurement> latest(Collection<Integer> sensor_ids, Collection<String> metrics) {
+
+        // no row is newer than its own series' newest, and (sensor, type, recorded_at) is unique, so the
+        // NOT EXISTS carries no tie to break
+        StringBuilder sql = new StringBuilder(
+                "SELECT recorded_at, sensor_id, measurement_value, of FROM measurement m"
+                        + " WHERE NOT EXISTS (SELECT 1 FROM measurement newer"
+                        + " WHERE newer.sensor_id = m.sensor_id AND newer.of = m.of"
+                        + " AND newer.recorded_at > m.recorded_at)");
+        List<Object> args = new ArrayList<>();
+        appendFilters(sql, args, sensor_ids, metrics);
+        sql.append(" ORDER BY sensor_id, of");
+
         try {
-            List<Instant> newest = jdbc.query("SELECT MAX(recorded_at) FROM measurement", (rs, i) -> {
-                OffsetDateTime at = rs.getObject(1, OffsetDateTime.class);
-                return null == at ? null : at.toInstant();
-            });
-            return newest.isEmpty() ? null : newest.get(0);
+            return jdbc.query(sql.toString(),
+                    (rs, i) -> new StoredMeasurement(
+                            rs.getObject("recorded_at", OffsetDateTime.class).toInstant(),
+                            rs.getInt("sensor_id"), rs.getBigDecimal("measurement_value"), rs.getString("of")),
+                    args.toArray());
         } catch (DataAccessException e) {
-            throw storeFailure(e, "the latest recorded_at query");
+            throw storeFailure(e, "the latest reading of each series");
         }
     }
 
@@ -148,30 +160,6 @@ public class H2Store implements Store {
                     args.toArray());
         } catch (DataAccessException e) {
             throw storeFailure(e, "aggregate " + aggregation + " over " + start + " to " + end);
-        }
-    }
-
-    @Override
-    public List<StoredMeasurement> find(Collection<Integer> sensor_ids, Collection<String> metrics,
-                                        Instant start, Instant end) {
-
-        // the same half-open window and filters as aggregate(): a reading on a boundary belongs to the
-        // window that starts there
-        StringBuilder sql = new StringBuilder(
-                "SELECT recorded_at, sensor_id, measurement_value, of FROM measurement");
-        List<Object> args = new ArrayList<>();
-        window(sql, args, start, end);
-        appendFilters(sql, args, sensor_ids, metrics);
-        sql.append(" ORDER BY recorded_at, sensor_id, of");
-
-        try {
-            return jdbc.query(sql.toString(),
-                    (rs, i) -> new StoredMeasurement(
-                            rs.getObject("recorded_at", OffsetDateTime.class).toInstant(),
-                            rs.getInt("sensor_id"), rs.getBigDecimal("measurement_value"), rs.getString("of")),
-                    args.toArray());
-        } catch (DataAccessException e) {
-            throw storeFailure(e, "readings over " + start + " to " + end);
         }
     }
 

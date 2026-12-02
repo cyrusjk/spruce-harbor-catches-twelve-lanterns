@@ -196,18 +196,20 @@ class MeasurementApiTests {
         assertDetail(perform(get("/measurements?type="), 400),
                 "'type' has no value; omit it to mean every metric");
         assertDetail(perform(get("/measurements?aggregation="), 400),
-                "'aggregation' has no value; omit it to list the readings themselves");
+                "'aggregation' has no value; omit it to mean the average over the range");
     }
 
     @Test
     void treatsBlankBoundsAsAbsent() throws Exception {
-        // both blank is nobody sending them: the latest data, one day, and the answer says which
+        // both blank is nobody sending them: the latest values, one point per series, no window
         JsonNode body = perform(get("/measurements?from=&to="), 200);
-        assertEquals(body.get("from").asString(), body.get("to").asString());
+        assertTrue(body.get("from") == null && body.get("to") == null,
+                "the latest answer carries no window: " + body);
+        assertTrue(body.get("results") != null, body.toString());
         // one blank on its own is still a bound without its partner
         assertDetail(perform(get("/measurements?from=&to=" + LocalDate.now(ZoneOffset.UTC)), 400),
                 "'to' was sent without 'from': the window has no defined start. Send both dates, "
-                        + "or neither for the latest data.");
+                        + "or neither for the latest values.");
     }
 
     @Test
@@ -229,7 +231,7 @@ class MeasurementApiTests {
 
     @Test
     void rejectsAnUnknownAggregation() throws Exception {
-        assertDetail(perform(get("/measurements?aggregation=median"), 400),
+        assertDetail(perform(get("/measurements?aggregation=median&from=2026-12-01&to=2026-12-01"), 400),
                 "unknown aggregation: median");
     }
 

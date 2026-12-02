@@ -87,13 +87,16 @@ public interface Store {
 
 
     /**
-     * Return the newest recorded_at in the store, or null when no readings are stored. It anchors a
-     * query that names no range to the latest data, not to the wall clock.
+     * Return the newest reading of every (sensor, type) the filters select — the latest value of each
+     * series, whatever instant it was taken at. One row per series, so a sensor reporting every minute
+     * and one reporting daily are both one value here. Treat an empty sensor list as every sensor and
+     * an empty type list as every type. Return the metric as the text the store keeps in its column.
      *
-     * @throws TransientException when the store cannot be reached; the same call may succeed
+     * @throws CorruptDataException when a stored value cannot be read as what it claims to be
+     * @throws FailureException     when the store cannot answer for a reason no retry will fix
+     * @throws TransientException   when the store cannot be reached; the same call may succeed
      */
-    Instant latestRecordedAt();
-
+    List<StoredMeasurement> latest(Collection<Integer> sensor_ids, Collection<String> metrics);
 
     /**
      * Return one aggregate per (sensor, type, statistic) that has data in [start, end). Apply the window
@@ -112,18 +115,6 @@ public interface Store {
      */
     List<MetricAggregate> aggregate(Collection<Integer> sensor_ids, Collection<String> metrics,
                                     Instant start, Instant end, Collection<Aggregation> aggregations);
-
-    /**
-     * Return the readings in [start, end), oldest first, in a stable order within an instant. Apply the
-     * window half-open, as {@link #aggregate} does. Treat an empty sensor list as every sensor and an
-     * empty type list as every type. Return the metric as the text the store keeps in its column.
-     *
-     * @throws CorruptDataException when a stored value cannot be read as what it claims to be
-     * @throws FailureException     when the store cannot answer for a reason no retry will fix
-     * @throws TransientException   when the store cannot be reached; the same call may succeed
-     */
-    List<StoredMeasurement> find(Collection<Integer> sensor_ids, Collection<String> metrics,
-                                 Instant start, Instant end);
 
     /**
      * Return the ids among {@code sensor_ids} that have at least one reading, in no particular order.
