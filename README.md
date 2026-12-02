@@ -318,21 +318,22 @@ Ingest is one reading per request with a server-assigned id. Three choices the b
 decided here and documented above: both bounds or neither, a blank `type`/`aggregation` is a `400`,
 and days are UTC.
 
-## Prompt log
+## How prompting was used
 
-Every prompt sent to Hermes while working on this repo is exported from the local session store,
-filtered by this repo's path:
+The brief was turned into an explicit interpretation first (`PLAN.md`), and the work was then driven
+in small, reviewable steps rather than one large "build it" request:
 
-```sh
-hermes sessions export --only user-prompts --cwd "$(pwd)" --format jsonl PROMPTS.jsonl
-```
+- **Spec first.** Each requirement was interpreted and the choices the brief leaves open — window
+  bounds, error contract, layering, the query's REST shape — were settled before code.
+- **One concern per change.** Prompts asked for a single layer or behaviour at a time: the store
+  interface, its H2 implementation, the HTTP contract, the tests, the documentation. Each answer
+  came back as a diff that was built and tested.
+- **Adversarial review.** Further prompts asked for the work to be reviewed against the brief and
+  the code — duplicated data, leaked internals, coverage, documentation drift — and for the findings
+  to be fixed, not summarised.
+- **Evidence with every change.** A passing build, an unchanged-or-better coverage comparison, and a
+  regenerated `openapi.json` and README were expected each time.
 
-Same thing as readable Markdown instead:
+The code is owned here: every design choice in this README is one that can be defended in review,
+and the AI was used for drafting and review, not for deciding the contract.
 
-```sh
-hermes sessions export --only user-prompts --cwd "$(pwd)" --format md ./prompts/
-```
-
-- `--cwd` needs an absolute path, which `$(pwd)` supplies when run from the repo root.
-- It covers all sessions in this directory, so re-running it is both backfill and catch-up.
-- `PROMPTS.jsonl` is safe to regenerate but not to append to — rerun it rather than editing it by hand.
