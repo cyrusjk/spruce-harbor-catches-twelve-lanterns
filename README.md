@@ -51,7 +51,7 @@ it is measured and which archive it comes from:
 | humidity | 7–9 | Atacama Desert, Shillong, Death Valley | ERA5 | 720 each |
 | wind speed | 10–12 | Wellington, Singapore, Anchorage | METAR | 720, 720, 717 |
 | wind direction | 13–15 | Moscow, Sydney, Cape Town | METAR | 716, 720, 688 |
-| precipitation | 16–18 | Seattle, Miami, Denver | METAR | 629, 657, 708 |
+| precipitation | 16–18 | Seattle, Miami, Denver | METAR | 720, 720, 719 |
 | clouds | 19–21 | ITCZ (Pacific), Sahara, Seattle | ERA5 | 720 each |
 | visibility | 22–24 | Denver, Anchorage, Los Angeles | METAR | 719, 717, 720 |
 
@@ -72,9 +72,11 @@ wind direction `deg` as reported, precipitation inches × 25.4 → `mm`, and vis
 → `%`, because NOAA treats 10 miles as full visibility. Two consequences of taking the observations as
 they are, rather than reshaping them:
 
-- **Wind direction is absent when the wind was calm** — a direction with no wind means nothing — and a
-  trace of rain ("T", below 0.01 in) is no measurable amount, so it is omitted rather than rounded to
-  zero. Those hours are gaps, which the fixture has and the model already handles.
+- **Wind direction is absent when the wind was calm** — a direction with no wind means nothing. Rain is
+  never absent: an hour the station reported as `0.00` is a reading of 0, and so is a trace (`T`, below
+  0.01 in, below the instrument's resolution but still a watched hour with no measurable rain), so a
+  query for rain always has a number to answer with. Only a station that filed no report at all has no
+  reading — 1 of the 2,160 rain hours here.
 - **Only the United States stations publish the hourly precipitation group.** Everywhere else the
   archive holds `0.00` for every hour of the month, which is not an observation, so the three
   precipitation sensors are US airports — and they differ as much as the places do: 100 wet hours in
@@ -100,7 +102,7 @@ python3 tools/generate_test_data.py > src/main/resources/store/impl/h2/test_data
 It needs network access and no key, and it is run by hand, not by the build: the committed SQL is the
 fixture, so a build never fetches anything. Regenerating later fetches a later window, so the file
 changes — the run is not byte-for-byte reproducible, and the checked-in copy is the one the tests run
-against. 17,071 readings means the first id after a boot is 17,072. A refused insert still consumes an
+against. 17,236 readings means the first id after a boot is 17,237. A refused insert still consumes an
 identity value, so ids can skip — the sequence is the store's, not a count of stored readings.
 
 ## API
@@ -111,7 +113,7 @@ identity value, so ids can skip — the sequence is the store's, not a count of 
 curl -X POST http://localhost:8080/measurements \
   -H 'Content-Type: application/json' \
   -d '{"sensor":1,"type":"temperature","value":12.5,"recorded_at":"2026-11-30T10:30:00Z"}'
-# 201 {"id":17072}
+# 201 {"id":17237}
 ```
 
 | field | meaning |
@@ -211,7 +213,7 @@ reading recorded as `12.5` is listed as `12.500000`; sending that back unchanged
 
 Both representations carry the same document. JSON is the default; `Accept: application/yaml` asks for
 YAML instead. That exact media type is the only one accepted — `text/yaml` and `application/x-yaml` get
-a `406` — and the POST response is a YAML mapping too (`---` then `id: 17072`).
+a `406` — and the POST response is a YAML mapping too (`---` then `id: 17237`).
 
 What is valid YAML here is only what the document says: a top-level mapping of `from`, `to` and
 `results` — or of `results` alone when the answer is the latest values — a list of mappings with the

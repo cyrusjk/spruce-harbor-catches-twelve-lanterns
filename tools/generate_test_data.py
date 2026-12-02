@@ -33,11 +33,12 @@ Units and conversions, all exact except the last:
   clouds        %     as returned
   wind speed    km/h  knots x 1.852
   wind dir      deg   as reported; absent when the wind was calm and the direction undefined
-  precipitation mm    inches x 25.4; a trace ("T", below 0.01 in) is no measurable amount and is
-                      omitted rather than rounded to zero. Only the United States stations publish
-                      the hourly precipitation group, so the three precipitation sensors are US
-                      airports: elsewhere the archive holds 0.00 for every hour, which is not an
-                      observation and is not used here
+  precipitation mm    inches x 25.4. A dry hour the station reported as 0.00 is a reading of 0, and so
+                      is a trace ("T", below 0.01 in): the station watched and found no measurable
+                      rain, so the answer to "how much rain" is none, not an absence. Only the United
+                      States stations publish the hourly precipitation group, so the three
+                      precipitation sensors are US airports: elsewhere the archive holds 0.00 for
+                      every hour, which is not an observation and is not used here
   visibility    %     statute miles / 10, because NOAA treats 10 miles as full visibility: the
                       percentage is of that threshold, not of a number invented here
 
@@ -157,11 +158,15 @@ def metar(place, station, field, factor, start, end):
     for line in lines[1:]:
         values = dict(zip(header, line.split(",")))
         if values[field] in MISSING or values["valid"] in MISSING:
-            continue  # no reading for this hour, which is not a reading of zero
+            continue  # the station did not report: no reading at all, which is not a reading of zero
         try:
             reported = float(values[field])
         except ValueError:
-            continue  # "T", a trace below 0.01 in, or a non-numeric flag: no measured amount
+            if values[field] != "T":
+                continue  # an unrecognised flag carries no amount
+            # "T" is a trace: the station looked and found no measurable rain, so the amount is 0.
+            # A caller asking how much rain fell gets a number; a gap would say "unknown"
+            reported = 0.0
         offset = int((datetime.datetime.strptime(values["valid"], "%Y-%m-%d %H:%M") - midnight)
                      .total_seconds() // 3600)
         if 0 <= offset < HOURS:
