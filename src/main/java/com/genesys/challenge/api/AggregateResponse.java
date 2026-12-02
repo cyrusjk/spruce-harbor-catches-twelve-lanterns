@@ -8,5 +8,6 @@ import java.util.List;
  * which window the server chose and can tell an empty window from a wrong one. The bounds are dates:
  * both days are covered in full.
  */
-public record AggregateResponse(LocalDate from, LocalDate to, List<AggregateResult> results) {
+public record AggregateResponse(LocalDate from, LocalDate to, List<AggregateResult> results)
+        implements MeasurementQueryResult {
 }

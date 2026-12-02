@@ -85,9 +85,9 @@
           "400" : {
             "description" : "A parameter this query does not take, a type that is not a metric name, a statistic that is not min, max, sum or average, an empty value for 'type' or 'aggregation', a date that is not a date or carries a time of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', or a range outside 1 to 30 days",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -95,9 +95,9 @@
           "404" : {
             "description" : "None of the requested sensors has any reading, so there is nothing to answer with",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -105,9 +105,9 @@
           "500" : {
             "description" : "A stored value this build cannot read, or a failure inside the store",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -115,9 +115,9 @@
           "503" : {
             "description" : "The store is momentarily unable to answer; the same request may succeed if retried",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -157,13 +157,9 @@
           "400" : {
             "description" : "Invalid input: a missing field, a value of the wrong JSON type, an unknown type, an out-of-range value, a value finer than 6 decimal places, a sensor id below zero, recorded_at more than a minute ahead of the server clock, or an attribute the request does not declare",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object",
-                  "additionalProperties" : {
-                    "type" : "integer",
-                    "format" : "int32"
-                  }
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -171,13 +167,9 @@
           "409" : {
             "description" : "A reading for this sensor, type and recorded_at already exists; the detail names the sensor and the instant",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object",
-                  "additionalProperties" : {
-                    "type" : "integer",
-                    "format" : "int32"
-                  }
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -185,13 +177,9 @@
           "415" : {
             "description" : "Request body is not application/json",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object",
-                  "additionalProperties" : {
-                    "type" : "integer",
-                    "format" : "int32"
-                  }
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -199,13 +187,9 @@
           "503" : {
             "description" : "The store is momentarily unable to answer; the same request may succeed if retried",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "object",
-                  "additionalProperties" : {
-                    "type" : "integer",
-                    "format" : "int32"
-                  }
+                  "$ref" : "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -240,6 +224,33 @@
           }
         },
         "required" : [ "recorded_at", "sensor", "type", "value" ]
+      },
+      "ProblemDetail" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "format" : "uri"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "instance" : {
+            "type" : "string",
+            "format" : "uri"
+          },
+          "properties" : {
+            "type" : "object",
+            "additionalProperties" : { }
+          }
+        }
       },
       "MeasurementResult" : {
         "type" : "object",

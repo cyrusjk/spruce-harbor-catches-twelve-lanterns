@@ -100,7 +100,10 @@ curl 'http://localhost:8080/measurements?sensor=1&type=temperature&aggregation=a
 One collection, two representations: without `aggregation` the response carries the readings in the
 window, and naming a statistic replaces them with one row per (sensor, metric, statistic). There is no
 separate `/aggregate` path, because a query that asks for no aggregate is still a query of this
-collection.
+collection. The two shapes carry the same `from`/`to`/`results` envelope and are told apart by their
+rows (`type`/`value`/`recorded_at` versus `metric`/`statistic`/`value`), not by a discriminator field:
+the OpenAPI document publishes the `200` body as a `oneOf` of the two, because a `GET` path has one
+operation in the document and this resource answers with either shape.
 
 The bounds are dates, so a window is a whole number of days: `from` starts at `00:00:00.000` and `to`
 runs to the end of its own day, both in UTC. Both ends are included, so `from=2026-11-30&to=2026-12-01`

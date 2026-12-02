@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -79,17 +80,21 @@ public class MeasurementController {
                     + "of the wrong JSON type, an unknown type, an out-of-range value, a value finer than "
                     + InputMeasurement.VALUE_DECIMALS + " decimal places, a sensor id below zero, "
                     + "recorded_at more than a minute ahead of the "
-                    + "server clock, or an attribute the request does not declare"),
+                    + "server clock, or an attribute the request does not declare",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "409", description = "A reading for this sensor, type and "
-                    + "recorded_at already exists; the detail names the sensor and the instant"),
-            @ApiResponse(responseCode = "415", description = "Request body is not application/json"),
+                    + "recorded_at already exists; the detail names the sensor and the instant",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
+            @ApiResponse(responseCode = "415", description = "Request body is not application/json",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
-                    + "answer; the same request may succeed if retried")})
+                    + "answer; the same request may succeed if retried",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
     @PostMapping
     public ResponseEntity<Map<String, Integer>> add(@RequestBody InputMeasurement measurement) {
 
         // the field rules and the type lookup live on the request record; see InputMeasurement.toStore
-        Measurement toStore = measurement.toStore(clock);
+        Measurement toStore = measurement.toMeasurement(clock);
 
         int id;
         try {
@@ -141,15 +146,19 @@ public class MeasurementController {
                     + "type that is not a metric name, a statistic that is not min, max, sum or average, an "
                     + "empty value for 'type' or 'aggregation', a date that is not a date or carries a time "
                     + "of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', "
-                    + "or a range outside 1 to 30 days"),
+                    + "or a range outside 1 to 30 days",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "404", description = "None of the requested sensors has any "
-                    + "reading, so there is nothing to answer with"),
+                    + "reading, so there is nothing to answer with",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "500", description = "A stored value this build cannot read, or a "
-                    + "failure inside the store"),
+                    + "failure inside the store",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
-                    + "answer; the same request may succeed if retried")})
+                    + "answer; the same request may succeed if retried",
+                    content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
     @GetMapping
-    public Object measurements(
+    public MeasurementQueryResult measurements(
             @Parameter(description = "One or more sensor ids, or all: omit it, or send 'sensor=' with "
                     + "no value, to include every sensor. Repeat for several.")
             @RequestParam(name = "sensor", required = false) List<Integer> sensor,
