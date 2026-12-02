@@ -336,4 +336,3 @@ in small, reviewable steps rather than one large "build it" request:
 
 The code is owned here: every design choice in this README is one that can be defended in review,
 and the AI was used for drafting and review, not for deciding the contract.
-
