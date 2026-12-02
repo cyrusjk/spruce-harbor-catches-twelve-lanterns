@@ -26,11 +26,22 @@ jobs:
           distribution: temurin
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v4
-      # the report task is not part of `build`, so it is named: without it the upload below finds nothing
-      - run: ./gradlew build jacocoTestReport --console=plain
-      # the build regenerates openapi.json; a copy that has drifted must fail. status, not diff:
-      # git diff exits 0 for an untracked path, which would make this step pass vacuously
-      - run: test -z "$(git status --porcelain -- openapi.json)" || { git status --short -- openapi.json; exit 1; }
+      # -PnoOpenApiSync keeps the build from rewriting the working copy, so the step below compares
+      # the document the code generates with the committed one, not with a copy the build just
+      # overwrote. The report task is not part of `build`, so it is named: without it the upload
+      # below would find nothing.
+      - run: ./gradlew build jacocoTestReport -PnoOpenApiSync --console=plain
+      # the build writes the served document to build/openapi/openapi.json; a committed copy that
+      # differs from it is a stale spec, and a stale spec is an error, not a note
+      - name: openapi.json is the document the code generates
+        run: |
+          if cmp -s build/openapi/openapi.json openapi.json; then
+            echo "openapi.json matches the generated document"
+            exit 0
+          fi
+          echo "::error file=openapi.json::openapi.json is stale: the code generates a different document"
+          diff -u openapi.json build/openapi/openapi.json | head -200 || true
+          exit 1
       # the build measures coverage; publishing it is what makes a regression visible on a pull request
       - uses: actions/upload-artifact@v4
         if: always()
