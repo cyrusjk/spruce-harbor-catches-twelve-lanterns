@@ -39,7 +39,7 @@ jobs:
             echo "openapi.json matches the generated document"
             exit 0
           fi
-          echo "::error file=openapi.json::openapi.json is stale: the code generates a different document"
+          echo "::error file=openapi.json::openapi.json is stale: run './gradlew updateOpenApi' to rewrite ./openapi.json from the code, then commit it"
           diff -u openapi.json build/openapi/openapi.json | head -200 || true
           exit 1
       # the build measures coverage; publishing it is what makes a regression visible on a pull request
