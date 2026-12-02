@@ -23,7 +23,7 @@ jobs:
       # no threshold is configured, so surviving mutants do not fail the run: the report is the
       # signal, and a count that drifts is seen by reading it rather than by a red build
       - run: ./gradlew pitest --console=plain
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: pitest
