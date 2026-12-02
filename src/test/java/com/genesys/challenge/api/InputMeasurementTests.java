@@ -25,7 +25,7 @@ class InputMeasurementTests {
 
     @Test
     void resolvesTheTypeAndBuildsTheModel() {
-        Measurement stored = new InputMeasurement(7, "Temperature", new BigDecimal("12.5"), NOW).toStore(CLOCK);
+        Measurement stored = new InputMeasurement(7, "Temperature", new BigDecimal("12.5"), NOW).toMeasurement(CLOCK);
         assertEquals(7, stored.sensor_id());
         assertEquals(Measurement.Of.Temperature, stored.of());
         assertEquals(new BigDecimal("12.5"), stored.value());
@@ -36,7 +36,7 @@ class InputMeasurementTests {
     @Test
     void matchesTheTypeLabelIgnoringCase() {
         assertEquals(Measurement.Of.Humidity,
-                new InputMeasurement(1, "HUMIDITY", BigDecimal.ONE, NOW).toStore(CLOCK).of());
+                new InputMeasurement(1, "HUMIDITY", BigDecimal.ONE, NOW).toMeasurement(CLOCK).of());
     }
 
     @Test
@@ -52,7 +52,7 @@ class InputMeasurementTests {
 
     @Test
     void acceptsAReadingExactlyAtTheClockSkewLimit() {
-        new InputMeasurement(1, "temperature", BigDecimal.ONE, NOW.plusSeconds(60)).toStore(CLOCK);
+        new InputMeasurement(1, "temperature", BigDecimal.ONE, NOW.plusSeconds(60)).toMeasurement(CLOCK);
     }
 
     @Test
@@ -64,7 +64,7 @@ class InputMeasurementTests {
     @Test
     void acceptsAnInstantToTheMillisecond() {
         // the finest instant the API keeps, and what the duplicate rule keys on
-        new InputMeasurement(1, "temperature", BigDecimal.ONE, NOW.plusMillis(1)).toStore(CLOCK);
+        new InputMeasurement(1, "temperature", BigDecimal.ONE, NOW.plusMillis(1)).toMeasurement(CLOCK);
     }
 
     @Test
@@ -72,8 +72,8 @@ class InputMeasurementTests {
         // the store keeps milliseconds, so finer input is cut to the millisecond rather than carried:
         // two readings 700 ns apart are one reading, filed at the instant the caller asked for
         assertEquals(NOW.plusMillis(1),
-                reading(1, "temperature", "1.2", NOW.plusNanos(1_000_999)).toStore(CLOCK).recorded_at());
-        assertEquals(NOW, reading(1, "temperature", "1.2", NOW.plusNanos(999_999)).toStore(CLOCK).recorded_at());
+                reading(1, "temperature", "1.2", NOW.plusNanos(1_000_999)).toMeasurement(CLOCK).recorded_at());
+        assertEquals(NOW, reading(1, "temperature", "1.2", NOW.plusNanos(999_999)).toMeasurement(CLOCK).recorded_at());
     }
 
     @Test
@@ -84,7 +84,7 @@ class InputMeasurementTests {
     @Test
     void acceptsAValueAtTheColumnScale() {
         // six places is coordinate-grade: 1e-6 degree is 0.11 m, and no metric resolves finer
-        new InputMeasurement(1, "temperature", new BigDecimal("1.234567"), NOW).toStore(CLOCK);
+        new InputMeasurement(1, "temperature", new BigDecimal("1.234567"), NOW).toMeasurement(CLOCK);
     }
 
     @Test
@@ -96,7 +96,7 @@ class InputMeasurementTests {
     @Test
     void acceptsAValueWhoseTrailingZerosExceedSixDecimals() {
         // 1.0000000 is the same number as 1.0; the check is on significant decimals, not on the text
-        new InputMeasurement(1, "temperature", new BigDecimal("1.0000000"), NOW).toStore(CLOCK);
+        new InputMeasurement(1, "temperature", new BigDecimal("1.0000000"), NOW).toMeasurement(CLOCK);
     }
 
     @Test
@@ -128,7 +128,7 @@ class InputMeasurementTests {
     }
 
     private static void assertRejected(InputMeasurement body, String detail) {
-        ResponseStatusException rejection = assertThrows(ResponseStatusException.class, () -> body.toStore(CLOCK));
+        ResponseStatusException rejection = assertThrows(ResponseStatusException.class, () -> body.toMeasurement(CLOCK));
         assertEquals(HttpStatus.BAD_REQUEST, rejection.getStatusCode());
         assertEquals(detail, rejection.getReason());
     }

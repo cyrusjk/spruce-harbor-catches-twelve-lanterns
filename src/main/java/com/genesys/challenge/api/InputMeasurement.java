@@ -64,7 +64,7 @@ public record InputMeasurement(
      * <p>
      * Each rejection logs the body it refused; the error advice logs the reason alone.
      */
-    Measurement toStore(Clock clock) {
+    Measurement toMeasurement(Clock clock) {
         if (sensor < 0) {
             throw reject("sensor must be zero or greater, but was " + sensor);
         }
