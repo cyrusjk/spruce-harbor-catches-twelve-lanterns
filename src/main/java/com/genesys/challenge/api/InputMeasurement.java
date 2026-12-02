@@ -24,9 +24,11 @@ public record InputMeasurement(
         int sensor,
         @Schema(description = "Metric name", requiredMode = Schema.RequiredMode.REQUIRED)
         String type,
-        // VALUE_DECIMALS is a compile-time constant, so the published description cannot drift from the rule
-        @Schema(description = "Value in the metric's own unit, a JSON number at most " + VALUE_DECIMALS
-                + " decimal places",
+        // VALUE_DECIMALS and Of.UNITS are compile-time constants, so the published description cannot
+        // drift from the unit each metric is stored in
+        @Schema(description = "Value in the metric's own unit (" + Measurement.Of.UNITS + "), a JSON "
+                + "number at most " + VALUE_DECIMALS + " decimal places; visibility is whole metres, "
+                + "where 9999 means 10 km or more",
                 requiredMode = Schema.RequiredMode.REQUIRED)
         BigDecimal value,
         // text only: the number 1700000000 is an epoch Jackson would accept, and 1970-01-20 is not what
@@ -99,6 +101,12 @@ public record InputMeasurement(
                     + of.low.stripTrailingZeros().toPlainString() + " and "
                     + of.high.stripTrailingZeros().toPlainString() + " " + of.unit
                     + ", but was " + value.stripTrailingZeros().toPlainString());
+        }
+        // a code, not a measurement: the ICAO visibility is four digits of whole metres, and 800.5 m
+        // is not a value the code can carry
+        if (of.whole && value.stripTrailingZeros().scale() > 0) {
+            throw reject("value for " + of.label + " must be a whole number of " + of.unit
+                    + ", but was " + value.toPlainString());
         }
         // the value keeps the shape it arrived in: the column's scale is a store's configuration,
         // not something this record should guess at

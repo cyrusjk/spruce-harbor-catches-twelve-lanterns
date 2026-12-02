@@ -27,7 +27,7 @@
         }, {
           "name" : "type",
           "in" : "query",
-          "description" : "The metrics to include, by name such as temperature and humidity; omit for every metric. Repeat for several.",
+          "description" : "The metrics to include, by name such as temperature and humidity; omit for every metric. Repeat for several. Values are in the metric's unit: temperature °C, humidity %, pressure hPa, wind_speed kph, wind_direction deg, precipitation mm/hr, clouds %, visibility m.",
           "required" : false,
           "schema" : {
             "type" : "array",
@@ -215,7 +215,7 @@
           },
           "value" : {
             "type" : "number",
-            "description" : "Value in the metric's own unit, a JSON number at most 6 decimal places"
+            "description" : "Value in the metric's own unit (temperature °C, humidity %, pressure hPa, wind_speed kph, wind_direction deg, precipitation mm/hr, clouds %, visibility m), a JSON number at most 6 decimal places; visibility is whole metres, where 9999 means 10 km or more"
           },
           "recorded_at" : {
             "type" : "string",

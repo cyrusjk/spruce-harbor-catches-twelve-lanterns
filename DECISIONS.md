@@ -130,6 +130,7 @@ The brief requires no error shape and says nothing about how a failure is classi
 | Whether statistics are over readings or time | over readings; the reporting interval is unknown and must not be inferred | README, `Aggregation` |
 | A `sum` over a rate such as precipitation | arithmetically valid, but not an accumulation over the range; stated in the operation description | `MeasurementController`, README |
 | Value precision | `DECIMAL(12,6)`; a finer reading is refused, not rounded; the response shows the stored scale | README, `InputMeasurement` |
+| The unit of visibility | the ICAO code: whole metres, four digits, `9999` meaning 10 km or more; not a percentage of a clear-sky maximum, which is a US convention no other country reports | README, `Measurement.Of` |
 | A `recorded_at` in the future | up to one minute of lead is accepted (sensor clock skew), more is a `400` | README, `InputMeasurement` |
 | A `recorded_at` before the epoch | `400`, because it cannot be stored without a driver-level failure | README, `InputMeasurement` |
 | A body attribute or query parameter the API does not declare | `400`, never dropped | README, `RequestErrorHandler`, `requireKnownParameters` |

@@ -31,16 +31,17 @@ Units and conversions, all exact except the last:
   humidity      %     as returned
   pressure      hPa   as returned, and surface pressure: a station at altitude reads below sea level
   clouds        %     as returned
-  wind speed    km/h  knots x 1.852
+  wind speed    kph   knots x 1.852
   wind dir      deg   as reported; absent when the wind was calm and the direction undefined
-  precipitation mm    inches x 25.4. A dry hour the station reported as 0.00 is a reading of 0, and so
+  precipitation mm/hr inches x 25.4. A dry hour the station reported as 0.00 is a reading of 0, and so
                       is a trace ("T", below 0.01 in): the station watched and found no measurable
                       rain, so the answer to "how much rain" is none, not an absence. Only the United
                       States stations publish the hourly precipitation group, so the three
                       precipitation sensors are US airports: elsewhere the archive holds 0.00 for
                       every hour, which is not an observation and is not used here
-  visibility    %     statute miles / 10, because NOAA treats 10 miles as full visibility: the
-                      percentage is of that threshold, not of a number invented here
+  visibility    m     statute miles x 1609.344, rounded to whole metres and capped at 9999: the
+                      ICAO code reports four digits of whole metres, and 9999 means "10 km or more",
+                      so a taller value is the ceiling rather than a measurement
 
 Values are never invented or interpolated: an hour either has its observation or it has no row, and a
 value outside the bounds Measurement.Of records fails the generation. Regenerating later fetches a
@@ -86,9 +87,9 @@ METAR = [
     (16, "precipitation", "Seattle", "KSEA", "p01i", 25.4),
     (17, "precipitation", "Miami", "KMIA", "p01i", 25.4),
     (18, "precipitation", "Denver", "KDEN", "p01i", 25.4),
-    (22, "visibility", "Denver", "KDEN", "vsby", 10.0),
-    (23, "visibility", "Anchorage", "PANC", "vsby", 10.0),
-    (24, "visibility", "Los Angeles", "KLAX", "vsby", 10.0),
+    (22, "visibility", "Denver", "KDEN", "vsby", 1609.344),
+    (23, "visibility", "Anchorage", "PANC", "vsby", 1609.344),
+    (24, "visibility", "Los Angeles", "KLAX", "vsby", 1609.344),
 ]
 
 # The bounds Measurement.Of records, in the unit published here, so a fetched value the API itself would
@@ -101,10 +102,14 @@ BOUNDS = {
     "wind_direction": (0.0, 360.0),
     "precipitation": (0.0, 1872.0),
     "clouds": (0.0, 100.0),
-    "visibility": (0.0, 100.0),
+    "visibility": (0.0, 9999.0),
 }
 
 MISSING = ("M", "")
+
+# Metrics the source hands back as a code rather than a measurement: whole units, and a ceiling that
+# means "at least this much". 9999 is the ICAO visibility code for 10 km or more.
+WHOLE = {"visibility": 9999.0}
 
 
 def fetch(url, attempts=6):
@@ -138,7 +143,7 @@ def era5(place, variable, latitude, longitude, start, end):
     return list(enumerate(hours[variable]))
 
 
-def metar(place, station, field, factor, start, end):
+def metar(place, station, field, factor, start, end, metric):
     """The hours this station actually reported, oldest first, as (hour offset, value)."""
     exclusive = end + datetime.timedelta(days=1)  # the archive's day2 is exclusive
     query = ("%s?station=%s&data=%s&year1=%d&month1=%d&day1=%d&year2=%d&month2=%d&day2=%d"
@@ -170,7 +175,10 @@ def metar(place, station, field, factor, start, end):
         offset = int((datetime.datetime.strptime(values["valid"], "%Y-%m-%d %H:%M") - midnight)
                      .total_seconds() // 3600)
         if 0 <= offset < HOURS:
-            rows.append((offset, reported * factor))
+            value = reported * factor
+            if metric in WHOLE:
+                value = min(WHOLE[metric], float(round(value)))
+            rows.append((offset, value))
     if not rows:
         raise SystemExit("%s (%s): %s has no readings in %s to %s" % (place, station, field, start, end))
     return rows
@@ -203,7 +211,7 @@ def main():
     print("-- (temperature, humidity, pressure, clouds) and from NOAA surface reports served by the Iowa")
     print("-- Environmental Mesonet (wind, precipitation, visibility). Each sensor is one place and none")
     print("-- is related to another; recorded_at is relative to CURRENT_TIMESTAMP, so the newest reading")
-    print("-- is the last whole hour before the boot. visibility is statute miles / 10 (10 = full).")
+    print("-- is the last whole hour before the boot. visibility is whole metres, 9999 = 10 km or more.")
     print("-- An hour a station did not report has no row: the gaps are real, not filled.")
 
     total = 0
@@ -213,7 +221,7 @@ def main():
         sys.stderr.write("sensor %d %s ok\n" % (sensor, metric))
     for sensor, metric, place, station, field, factor in METAR:
         total += emit(sensor, metric, place, "METAR",
-                      metar(place, station, field, factor, start, end))
+                      metar(place, station, field, factor, start, end, metric))
         sys.stderr.write("sensor %d %s ok\n" % (sensor, metric))
 
     print("-- %d readings over %d series." % (total, len(ERA5) + len(METAR)))

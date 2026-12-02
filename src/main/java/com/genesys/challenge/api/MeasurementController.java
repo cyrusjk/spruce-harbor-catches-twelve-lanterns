@@ -166,7 +166,8 @@ public class MeasurementController {
                     + "'sensor=1&sensor=2'. Omit the parameter to include every sensor.")
             @RequestParam(name = "sensor", required = false) List<Integer> sensor,
             @Parameter(description = "The metrics to include, by name such as temperature and "
-                    + "humidity; omit for every metric. Repeat for several.")
+                    + "humidity; omit for every metric. Repeat for several. Values are in the metric's "
+                    + "unit: " + Measurement.Of.UNITS + ".")
             @RequestParam(name = "type", required = false) List<String> metric,
             @Parameter(description = "The statistic for the range: min, max, sum or average. Omit it "
                     + "for the average; repeat for several. Needs a date range: without one it is refused.")

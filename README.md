@@ -67,10 +67,11 @@ Two sources, both free and without a key:
 Weather data by Open-Meteo.com (CC BY 4.0); METAR observations from NOAA, served by the IEM.
 
 Units are the source's own except where the model's unit is not (`Measurement.Of`): temperature `°C`,
-humidity `%`, pressure `hPa` (surface, not sea level), clouds `%`, wind speed knots × 1.852 → `km/h`,
-wind direction `deg` as reported, precipitation inches × 25.4 → `mm`, and visibility statute miles / 10
-→ `%`, because NOAA treats 10 miles as full visibility. Two consequences of taking the observations as
-they are, rather than reshaping them:
+humidity `%`, pressure `hPa` (surface, not sea level), clouds `%`, wind speed knots × 1.852 → `kph`,
+wind direction `deg` as reported, precipitation inches × 25.4 → `mm/hr`, and visibility statute miles ×
+1609.344 → `m`, rounded to whole metres and capped at 9999 — the ICAO code, four digits, whose maximum
+means "10 km or more". Two consequences of taking the observations as they are, rather than reshaping
+them:
 
 - **Wind direction is absent when the wind was calm** — a direction with no wind means nothing. Rain is
   never absent: an hour the station reported as `0.00` is a reading of 0, and so is a trace (`T`, below
@@ -233,7 +234,8 @@ and `/v3/api-docs.yaml` serves the same document as YAML.
 ### Metric names and accepted ranges
 
 Bounds are the observed extremes widened 10% outward, except for percentages and compass degrees,
-which are physical limits. Every bound is inclusive.
+which are physical limits, and visibility, which is the ICAO code: four digits of whole metres, so its
+ceiling is the code's own maximum rather than a sighting. Every bound is inclusive.
 
 | name | unit | accepted |
 |---|---|---|
@@ -244,7 +246,7 @@ which are physical limits. Every bound is inclusive.
 | `wind_direction` | deg | 0 … 360 |
 | `precipitation` | mm/hr | 0 … 2059.2 |
 | `clouds` | % | 0 … 100 |
-| `visibility` | % | 0 … 100 |
+| `visibility` | m | 0 … 9999, whole metres (`9999` means 10 km or more, the code's maximum) |
 
 ### Errors
 

@@ -8,6 +8,7 @@ import java.time.Instant;
 import static com.genesys.challenge.model.Measurement.Of.Humidity;
 import static com.genesys.challenge.model.Measurement.Of.Pressure;
 import static com.genesys.challenge.model.Measurement.Of.Temperature;
+import static com.genesys.challenge.model.Measurement.Of.Visibility;
 import static com.genesys.challenge.model.Measurement.Of.WindDirection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -59,6 +60,19 @@ class MeasurementTests {
         // 360 is the same heading as 0, so it is accepted
         assertTrue(WindDirection.accepts(BigDecimal.valueOf(360)));
         assertFalse(WindDirection.accepts(BigDecimal.valueOf(360.1)));
+    }
+
+    @Test
+    void keepsVisibilityToTheFourDigitCode() {
+        // the ICAO code: whole metres, 0000 to 9999, and 9999 means 10 km or more
+        assertTrue(Visibility.accepts(BigDecimal.ZERO));
+        assertTrue(Visibility.accepts(BigDecimal.valueOf(9999)));
+        assertFalse(Visibility.accepts(BigDecimal.valueOf(10000)));
+        assertTrue(Visibility.whole);
+        // every metric that is not a code keeps its fraction
+        assertFalse(Temperature.whole);
+        assertEquals(0, new BigDecimal("9999").compareTo(Visibility.high), Visibility.high.toString());
+        assertEquals("m", Visibility.unit);
     }
 
     @Test
