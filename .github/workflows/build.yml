@@ -18,7 +18,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       # the report task is not part of `build`, so it is named: without it the upload below finds nothing
       - run: ./gradlew build jacocoTestReport --console=plain
       # the build regenerates openapi.json; a copy that has drifted must fail. status, not diff:
