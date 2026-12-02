@@ -124,4 +124,14 @@ public interface Store {
      */
     List<StoredMeasurement> find(Collection<Integer> sensor_ids, Collection<String> metrics,
                                  Instant start, Instant end);
+
+    /**
+     * Return the ids among {@code sensor_ids} that have at least one reading, in no particular order.
+     * There is no sensor table to ask, so "exists" means exactly this: a sensor exists while readings
+     * are held for it. An unknown id is not an error here — the caller decides what its absence means.
+     *
+     * @throws FailureException   when the store cannot answer for a reason no retry will fix
+     * @throws TransientException when the store cannot be reached; the same call may succeed
+     */
+    List<Integer> sensorsWithReadings(Collection<Integer> sensor_ids);
 }

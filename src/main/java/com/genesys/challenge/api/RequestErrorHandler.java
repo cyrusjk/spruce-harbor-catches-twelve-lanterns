@@ -24,8 +24,10 @@ import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.UUID;
@@ -153,10 +155,32 @@ class RequestErrorHandler extends ResponseEntityExceptionHandler {
             String qualifier = date ? " with no time of day" : " with an offset";
             return "'" + name + "' must be " + expected + qualifier + ", such as " + example + was;
         }
+        // the parts of a date form a date shape but not a day that exists: 2026-02-31 resolves to no
+        // instant, and the calendar, not the format, is what refused it. Only a date parameter can
+        // fail this way; an instant that parses is either real or a format error above.
+        if (cause instanceof DateTimeException) {
+            if (date && value instanceof String sent) {
+                return "'" + name + "' is not a real date: " + sent + " does not exist" + monthLength(sent);
+            }
+            return "'" + name + "' has a value this parameter cannot take";
+        }
         if (cause instanceof NumberFormatException) {
             return "'" + name + "' must be " + (many ? "whole numbers" : "a whole number") + was;
         }
         return "'" + name + "' has a value this parameter cannot take";
+    }
+
+    /** How long the month a date names actually is: the reason a day in it cannot exist. */
+    private static String monthLength(String date) {
+        if (date.length() < 7) {
+            return "";
+        }
+        try {
+            YearMonth month = YearMonth.parse(date.substring(0, 7));
+            return " (" + month + " has " + month.lengthOfMonth() + " days)";
+        } catch (RuntimeException notAMonth) {
+            return "";
+        }
     }
 
     /**

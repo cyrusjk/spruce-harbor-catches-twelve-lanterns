@@ -137,7 +137,47 @@ class MeasurementApiTests {
         // the instant is named, and it is the one stored: a body finer than a millisecond would be
         // truncated, so the caller can see which instant actually collided
         assertDetail(perform(body, 409),
-                "a measurement of temperature for this sensor at " + at + " already exists");
+                "a measurement of temperature for sensor 110 at " + at + " already exists");
+    }
+
+    @Test
+    void rejectsABoundSentTwice() throws Exception {
+        // Spring binds the first value of a repeated name and drops the rest: without the check the
+        // second date would vanish and the answer would describe a window nobody asked for
+        JsonNode problem = perform(get("/measurements?from=2026-12-01&from=2026-12-02&to=2026-12-02"), 400);
+
+        assertEquals("'from' was sent 2 times; the window takes one 'from' date",
+                problem.get("detail").asString());
+        assertContract(problem, "invalid-value", false);
+    }
+
+    @Test
+    void rejectsADayTheCalendarDoesNotHave() throws Exception {
+        // 2026-02-31 is a date shape and no day: the format is fine, so the message has to say so
+        JsonNode problem = perform(get("/measurements?from=2026-02-31&to=2026-03-02"), 400);
+
+        assertEquals("'from' is not a real date: 2026-02-31 does not exist (2026-02 has 28 days)",
+                problem.get("detail").asString());
+        assertEquals("from", problem.get("parameter").asString());
+        assertContract(problem, "invalid-parameter", false);
+    }
+
+    @Test
+    void answersNotFoundWhenNoneOfTheNamedSensorsHasAReading() throws Exception {
+        // no registry exists, so "exists" means "has a reading": none of these does
+        JsonNode problem = perform(get("/measurements?sensor=999&sensor=-1"), 404);
+
+        assertEquals("no readings exist for any of the sensors [999, -1]", problem.get("detail").asString());
+        assertContract(problem, "not-found", false);
+    }
+
+    @Test
+    void answersWithWhatTheSensorsThatDoExistHold() throws Exception {
+        // one id that cannot exist is not the whole query: the sensors that do exist are answered
+        JsonNode body = perform(get("/measurements?sensor=-1&sensor=1&type=clouds"), 200);
+
+        assertTrue(body.get("results").size() > 0, body.toString());
+        body.get("results").forEach(row -> assertEquals(1, row.get("sensor").asInt(), row.toString()));
     }
 
     @Test

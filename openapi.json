@@ -83,7 +83,17 @@
             }
           },
           "400" : {
-            "description" : "A parameter this query does not take, a type that is not a metric name, a statistic that is not min, max, sum or average, an empty value for 'type' or 'aggregation', a date that is not a date or carries a time of day, only one of 'from' and 'to', 'to' before 'from', or a range outside 1 to 30 days",
+            "description" : "A parameter this query does not take, a type that is not a metric name, a statistic that is not min, max, sum or average, an empty value for 'type' or 'aggregation', a date that is not a date or carries a time of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', or a range outside 1 to 30 days",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "None of the requested sensors has any reading, so there is nothing to answer with",
             "content" : {
               "*/*" : {
                 "schema" : {
@@ -159,7 +169,7 @@
             }
           },
           "409" : {
-            "description" : "A reading for this sensor, type and recorded_at already exists",
+            "description" : "A reading for this sensor, type and recorded_at already exists; the detail names the sensor and the instant",
             "content" : {
               "*/*" : {
                 "schema" : {

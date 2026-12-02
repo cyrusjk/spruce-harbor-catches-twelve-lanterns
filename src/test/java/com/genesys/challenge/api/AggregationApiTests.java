@@ -266,6 +266,18 @@ class AggregationApiTests {
     }
 
     @Test
+    void answersNotFoundWhenNoneOfTheNamedSensorsExists() throws Exception {
+        // the aggregate representation is of the same collection, so the same absence is a 404
+        MvcResult result = mockMvc.perform(get("/measurements?sensor=999&aggregation=average"))
+                .andExpect(status().isNotFound())
+                .andReturn();
+
+        JsonNode problem = JSON.readTree(result.getResponse().getContentAsString());
+        assertEquals("urn:problem-type:not-found", problem.get("type").asString());
+        assertEquals("no readings exist for any of the sensors [999]", problem.get("detail").asString());
+    }
+
+    @Test
     void listsTheReadingsOfEverySensorWhenNoFilterIsGiven() throws Exception {
         JsonNode body = aggregate("");
 

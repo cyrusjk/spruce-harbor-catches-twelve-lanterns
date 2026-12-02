@@ -49,6 +49,10 @@ public class MeasurementController {
     private static final List<String> QUERY_PARAMETERS =
             List.of("sensor", "type", "aggregation", "from", "to");
 
+    /** One date cannot say which end of a window it is: a repeated bound is two windows, not one. */
+    private static final List<String> SINGLE_VALUED_PARAMETERS = List.of("from", "to");
+
+
     private final Store store;
     private final Clock clock;
 
@@ -77,7 +81,7 @@ public class MeasurementController {
                     + "recorded_at more than a minute ahead of the "
                     + "server clock, or an attribute the request does not declare"),
             @ApiResponse(responseCode = "409", description = "A reading for this sensor, type and "
-                    + "recorded_at already exists"),
+                    + "recorded_at already exists; the detail names the sensor and the instant"),
             @ApiResponse(responseCode = "415", description = "Request body is not application/json"),
             @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
                     + "answer; the same request may succeed if retried")})
@@ -94,7 +98,7 @@ public class MeasurementController {
             log.warn("duplicate measurement rejected: {}", measurement);
             // the instant stored, which a truncated recording makes different from the one sent
             throw new ResponseStatusException(HttpStatus.CONFLICT, "a measurement of " + toStore.of().label
-                    + " for this sensor at " + toStore.recorded_at() + " already exists", e);
+                    + " for sensor " + toStore.sensor_id() + " at " + toStore.recorded_at() + " already exists", e);
         }
 
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id));
@@ -136,7 +140,10 @@ public class MeasurementController {
             @ApiResponse(responseCode = "400", description = "A parameter this query does not take, a "
                     + "type that is not a metric name, a statistic that is not min, max, sum or average, an "
                     + "empty value for 'type' or 'aggregation', a date that is not a date or carries a time "
-                    + "of day, only one of 'from' and 'to', 'to' before 'from', or a range outside 1 to 30 days"),
+                    + "of day, only one of 'from' and 'to', either sent more than once, 'to' before 'from', "
+                    + "or a range outside 1 to 30 days"),
+            @ApiResponse(responseCode = "404", description = "None of the requested sensors has any "
+                    + "reading, so there is nothing to answer with"),
             @ApiResponse(responseCode = "500", description = "A stored value this build cannot read, or a "
                     + "failure inside the store"),
             @ApiResponse(responseCode = "503", description = "The store is momentarily unable to "
@@ -166,17 +173,32 @@ public class MeasurementController {
         // requirement asks for; a blank metric or statistic is a mistake, not a request for everything
         requireNoBlankValues(request);
         requireKnownParameters(request);
+        requireSingleValues(request);
         // a one-sided range has no answer to give: refuse it before the store is asked anything
         requireBothOrNeither(from, to);
+
+        // 'sensor=' with no value binds as a list holding null, and no ids means all sensors
+        List<Integer> sensors = null == sensor ? List.of()
+                : sensor.stream().filter(id -> null != id).toList();
+        List<Integer> negative = sensors.stream().filter(id -> id < 0).toList();
+        if (!negative.isEmpty()) {
+            // a sensor id is a number, not a reference, so a negative one is not wrong input to fix —
+            // it is an id no reading can carry, and the answer treats it as one that does not exist
+            log.warn("query names negative sensor ids, which no reading can carry: {}", negative);
+        }
+        // no registry exists to ask whether a sensor is real, so a sensor exists while the store holds
+        // a reading for it: none of the named ones having one leaves nothing to answer with
+        if (!sensors.isEmpty() && store.sensorsWithReadings(sensors).isEmpty()) {
+            log.warn("rejected query: no readings exist for any of the sensors {}", sensors);
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                    "no readings exist for any of the sensors " + sensors);
+        }
 
         // only a request with no range at all needs the newest reading, and only it pays for the query
         Window window = null == from
                 ? dayOf(store.latestRecordedAt(), Instant.now(clock))
                 : window(from, to);
 
-        // 'sensor=' with no value binds as a list holding null, and no ids means all sensors
-        List<Integer> sensors = null == sensor ? List.of()
-                : sensor.stream().filter(id -> null != id).toList();
         List<String> metrics = null == metric ? List.of()
                 : metric.stream().map(MeasurementController::asOf).map(of -> of.label).toList();
 
@@ -289,6 +311,24 @@ public class MeasurementController {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "'" + name + "' is not a parameter of this query; it takes "
                                 + String.join(", ", QUERY_PARAMETERS));
+            }
+        }
+    }
+
+    /**
+     * A bound sent twice is two different windows and no way to choose between them. Spring binds the
+     * first value of a repeated name and drops the rest, so without this check the second value would
+     * be silently ignored and the answer would describe a window the caller did not unambiguously ask
+     * for. The repeatable parameters are the other four; these two are one date each.
+     */
+    private static void requireSingleValues(HttpServletRequest request) {
+        for (String name : SINGLE_VALUED_PARAMETERS) {
+            String[] values = request.getParameterValues(name);
+            if (null != values && values.length > 1) {
+                log.warn("rejected query parameter '{}': sent {} times", name, values.length);
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "'" + name + "' was sent " + values.length + " times; the window takes one '"
+                                + name + "' date");
             }
         }
     }

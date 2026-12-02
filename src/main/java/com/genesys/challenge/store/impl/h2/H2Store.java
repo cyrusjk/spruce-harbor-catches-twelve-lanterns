@@ -175,6 +175,20 @@ public class H2Store implements Store {
         }
     }
 
+    @Override
+    public List<Integer> sensorsWithReadings(Collection<Integer> sensor_ids) {
+
+        // no registry exists, so a sensor exists exactly while readings are held for it
+        StringBuilder sql = new StringBuilder("SELECT DISTINCT sensor_id FROM measurement WHERE sensor_id IN (")
+                .append("?,".repeat(sensor_ids.size() - 1)).append("?)");
+
+        try {
+            return jdbc.queryForList(sql.toString(), Integer.class, sensor_ids.toArray());
+        } catch (DataAccessException e) {
+            throw storeFailure(e, "sensor existence for " + sensor_ids);
+        }
+    }
+
     /** An empty list is "every one", which the store expresses as no predicate at all. */
     private static void appendFilters(StringBuilder sql, List<Object> args,
                                       Collection<Integer> sensor_ids, Collection<String> metrics) {

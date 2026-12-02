@@ -56,4 +56,11 @@ class EmptyStoreApiTests {
         assertEquals(today.toString(), document.get("from").asString(), body);
         assertEquals(today.toString(), document.get("to").asString(), body);
     }
+
+    @Test
+    void answersNotFoundWhenTheNamedSensorHasNoReading() throws Exception {
+        // an empty store has no sensor 1: a named sensor that holds nothing cannot be answered for
+        mockMvc.perform(get("/measurements?sensor=1"))
+                .andExpect(status().isNotFound());
+    }
 }

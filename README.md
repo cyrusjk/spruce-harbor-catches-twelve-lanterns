@@ -49,7 +49,8 @@ python3 tools/generate_test_data.py > src/main/resources/store/impl/h2/test_data
 ```
 
 Running it again reproduces the committed file byte for byte: 17,280 rows, so the first id after a
-boot is 17,281.
+boot is 17,281. A refused insert still consumes an identity value, so ids can skip — the sequence is
+the store's, not a count of stored readings.
 
 ## API
 
@@ -58,7 +59,7 @@ boot is 17,281.
 ```sh
 curl -X POST http://localhost:8080/measurements \
   -H 'Content-Type: application/json' \
-  -d '{"sensor":1,"type":"temperature","value":12.5,"recorded_at":"2026-11-30T10:00:00Z"}'
+  -d '{"sensor":1,"type":"temperature","value":12.5,"recorded_at":"2026-11-30T10:30:00Z"}'
 # 201 {"id":17281}
 ```
 
@@ -93,8 +94,8 @@ curl 'http://localhost:8080/measurements?sensor=1&type=temperature&aggregation=a
 | `sensor` | repeatable; omit it, or send `sensor=` with no value, for all sensors |
 | `type` | repeatable metric name; omit for all |
 | `aggregation` | `min`, `max`, `sum` or `average`; repeatable. Omit it to get the readings themselves |
-| `from` | first UTC day, included in full; a date such as `2026-11-30`, no time of day; send it with `to` |
-| `to` | last UTC day, included in full through `23:59:59.999`; a date, not a time; send it with `from` |
+| `from` | first UTC day, included in full; a date such as `2026-11-30`, no time of day; send it with `to`, once |
+| `to` | last UTC day, included in full through `23:59:59.999`; a date, not a time; send it with `from`, once |
 
 One collection, two representations: without `aggregation` the response carries the readings in the
 window, and naming a statistic replaces them with one row per (sensor, metric, statistic). There is no
@@ -107,11 +108,20 @@ is two days and the same date at both ends is one day. The window must be 1 to 3
 
 Both bounds or neither. One bound alone is refused with a `400` saying the window has no defined start
 or end, because the brief defines only "a range" and "not specified" and says nothing about inventing
-the other end. A blank bound counts as absent, so `from=&to=` asks for the default while
-`from=&to=2026-11-30` is one bound alone. A blank `type` or `aggregation`, in contrast, is a `400`:
+the other end. A bound sent twice is refused as well: one date cannot say which end it is, and taking
+the first would silently drop the second. A blank bound counts as absent, so `from=&to=` asks for the
+default while `from=&to=2026-11-30` is one bound alone. A blank `type` or `aggregation`, in contrast, is a `400`:
 omitting them means "all metrics" and "the readings themselves", and an empty value is a client
 mistake rather than that request. A parameter the query does not take is refused too, as an unknown
 body attribute is.
+
+A `sensor` id names a sensor, and existence is defined by the data: there is no sensor registry, so a
+sensor exists while at least one reading is stored for it. Naming only ids that hold no reading is a
+`404`; naming a mix answers for the ids that do exist and ignores the rest, because an id that was
+never recorded has nothing to report. A negative id can never exist — no reading can carry one — so it
+is treated as an id that does not exist, and the query is logged with a `WARN` listing the negative ids
+it was sent. The brief does not say what should happen when a named sensor has no data; this is the
+choice this service makes, and it is recorded in [DECISIONS.md](DECISIONS.md).
 
 When neither bound is given the answer is the latest data: the single day of the newest reading, or
 today when nothing is stored. The response echoes the days it used, so a caller who sent no range can
@@ -119,16 +129,38 @@ still tell what was covered:
 
 ```json
 {"from":"2026-11-30","to":"2026-11-30",
- "results":[{"sensor":1,"type":"temperature","value":12.5,"recorded_at":"2026-11-30T10:00:00Z"}]}
+ "results":[{"sensor":1,"type":"temperature","value":12.500000,"recorded_at":"2026-11-30T10:00:00Z"}]}
 ```
 
-A row in that form speaks the same vocabulary as the POST body, so a listed reading can be posted back
-unchanged. With a statistic the rows are aggregates instead:
+A row in that form speaks the vocabulary of the POST body, so a listed reading can be sent as a POST
+body without reshaping it. `value` is the stored column, whose scale is six decimal places, so a
+reading recorded as `12.5` is listed as `12.500000`; sending that back unchanged is accepted, and is a
+`409` if it is the same instant. With a statistic the rows are aggregates instead:
 
 ```json
 {"from":"2026-11-30","to":"2026-11-30",
  "results":[{"sensor":1,"metric":"temperature","statistic":"average","value":10.3228000000000000}]}
 ```
+
+### JSON and YAML
+
+Both representations carry the same document. JSON is the default; `Accept: application/yaml` asks for
+YAML instead. That exact media type is the only one accepted — `text/yaml` and `application/x-yaml` get
+a `406` — and the POST response is a YAML mapping too (`---` then `id: 17281`).
+
+What is valid YAML here is only what the document says: a top-level mapping of `from`, `to` and
+`results`, a list of mappings with the same keys the JSON has, and the same value shapes — numbers
+unquoted, dates and instants quoted so they arrive as text and not as YAML timestamps. The YAML is
+generated by Jackson from the same records, so a key that appears in one representation appears in the
+other, and the decimal scale is preserved (`12.500000`, `10.3228000000000000`). Key order and quoting
+are the generator's, not part of the contract; parse by key.
+
+Failures are the one exception: every error is `application/problem+json`, even when YAML was
+requested, because RFC 9457 defines a JSON media type and a client that asked for YAML still needs a
+body it can read.
+
+The API document follows the same split: `/v3/api-docs` serves JSON (a YAML `Accept` there is a `406`)
+and `/v3/api-docs.yaml` serves the same document as YAML.
 
 ### Metric names and accepted ranges
 
@@ -172,10 +204,10 @@ retrying will reproduce it. The codes: `invalid-value`, `invalid-parameter`, `un
 
 | status | when |
 |---|---|
-| `400` | unreadable body, unknown attribute, value of the wrong JSON type, unknown query parameter, a value the field cannot hold, a rule broken (range, value precision, future `recorded_at`, epoch bound, window length, one bound without the other) |
-| `404` | no such path |
+| `400` | unreadable body, unknown attribute, value of the wrong JSON type, unknown query parameter, a value the field cannot hold, a rule broken (range, value precision, future `recorded_at`, epoch bound, window length, one bound without the other, a bound sent twice), or a date that is the right shape but not a day the calendar has (`2026-02-31` says so, and how long the month is) |
+| `404` | no such path, or none of the named sensors has any reading |
 | `405` | the path exists, the method does not |
-| `409` | the reading already exists — send a different `recorded_at`; retrying cannot help |
+| `409` | the reading already exists — the detail names the sensor, metric and instant; send a different `recorded_at`, since retrying cannot help |
 | `415` | the body is not `application/json` |
 | `500` | stored data this build cannot read (`unreadable-data`), a failure inside the store (`store-failure`), or a defect (`unexpected`, which carries an `error_id`) |
 | `503` | the store is momentarily unreachable; `retryable` is `true` |
@@ -184,6 +216,19 @@ The same shape covers failures raised before the controller runs, because the ad
 `ResponseEntityExceptionHandler`: a `405` is still a `405` and still classified, rather than becoming
 the unlabelled `500` a catch-all alone would produce. Nothing about an outage is guessed: there is no
 `Retry-After`, because the length of a failure we do not control cannot be known here.
+
+### Known gaps
+
+- **No paging or cap on the readings representation.** A query may cover 30 days for every sensor and
+  every metric, and the whole list is built in memory and returned in one response: about 17,000 rows
+  and 1.5 MB for the fixture's three sensors, in roughly 0.1 s (the exact count moves with the last
+  partial day the fixture holds). The brief asks for neither a page nor a cap, so neither is invented —
+  but this is a gap, not a decision: a deployment would add `limit`/`after` and a maximum row count.
+  Aggregates are bounded by (sensor, metric, statistic) and are unaffected.
+- **No sensor registry.** Existence is inferred from readings (above), so a sensor that stops
+  reporting is indistinguishable from one that never did, and an id that has no readings yet is a
+  `404` even when the fleet has such a sensor.
+- **No authentication, retention, update or delete**, by the brief's own scope.
 
 ## Design
 
@@ -219,12 +264,13 @@ src/main/resources/
   store/impl/h2/test_data.sql      the fixture
 src/test/java/                     unit, API (MockMvc) and HTTP integration tests
 tools/generate_test_data.py        writes the fixture
+DECISIONS.md                       the brief's conflicts and the choices made where it is silent
 ```
 
 ### Notes
 
-- **One store interface, one implementation.** `Store` owns add/latest/aggregate/find, `H2Store` is chosen
-  by `store.type`. The SQL is ANSI enough to move to Postgres or a time-series database without
+- **One store interface, one implementation.** `Store` owns add/latest/existence/aggregate/find, `H2Store` is
+  chosen by `store.type`. The SQL is ANSI enough to move to Postgres or a time-series database without
   touching the controller.
 - **A store failure says what it is.** Three exceptions leave the interface: `TransientException`
   (retry may work, 503), `CorruptDataException` (a stored value will not read back as what it claims,
@@ -270,13 +316,13 @@ tools/generate_test_data.py        writes the fixture
 | `InputMeasurementTests` | every field rule of the request body, with a pinned clock | none |
 | `MeasurementControllerTests` | the days a query gets: each default, one and thirty days, and the inclusive ends | none |
 | `MeasurementTests` | the bounds of every metric, inclusive and one step past, and the numbers themselves | none |
-| `H2StoreTests` | the store on its own database: ids, duplicates, filters, the empty table, the script guards, the readings as stored, and the classification of every driver failure | H2 only |
+| `H2StoreTests` | the store on its own database: ids, duplicates, filters, the empty table, the sensors that have readings, the script guards, the readings as stored, and the classification of every driver failure | H2 only |
 | `OpenApiConfigurationTests` | the document customizers against hand-built documents | none |
 | `StrictJsonConfigurationTests` | the mapper rules without a context: a quoted number and an epoch `recorded_at` are refused, the declared types read | none |
 | `ErrorContractTests` | the error contract itself: `type`, `retryable`, `error_id`, `store-failure` against `unreadable-data`, the wording of a refused field | none |
-| `MeasurementApiTests` | the HTTP plumbing: body binding, ProblemDetail shape, 409, parameter conversion, a quoted or fractional integer, a number too large for its field, an epoch where an instant belongs, an unknown query parameter | Boot |
-| `AggregationApiTests` | the query's success path: filters, statistics, the readings themselves when no statistic is asked for, the echoed days, a refused time of day | Boot |
-| `EmptyStoreApiTests` | a fresh deployment with no readings, where "the latest data" is today | Boot |
+| `MeasurementApiTests` | the HTTP plumbing: body binding, ProblemDetail shape, 409 naming the sensor, parameter conversion, a repeated bound, a day the calendar does not have, a sensor that has no readings, a quoted or fractional integer, a number too large for its field, an epoch where an instant belongs, an unknown query parameter | Boot |
+| `AggregationApiTests` | the query's success path: filters, statistics, the readings themselves when no statistic is asked for, the echoed days, a refused time of day, a 404 for a sensor with no readings | Boot |
+| `EmptyStoreApiTests` | a fresh deployment with no readings, where "the latest data" is today and a named sensor answers `404` | Boot |
 | `ChallengeApplicationTests` | the context boots and runs on the wall clock | Boot |
 | `OpenApiDocumentTests` | boots the app, asserts the published allowed values, writes `openapi.json` | Boot |
 
@@ -287,7 +333,7 @@ racing one row.
 
 | integration class | what it pins | context |
 |---|---|---|
-| `MeasurementHttpIntegrationTests` | recording and refusing readings over HTTP, and two concurrent writes of one reading resolving to a single winner | Boot + port |
+| `MeasurementHttpIntegrationTests` | recording and refusing readings over HTTP, two concurrent writes of one reading resolving to a single winner, and the `WARN` a negative sensor id is logged with | Boot + port |
 | `AggregationHttpIntegrationTests` | the seeded fixture as a client receives it: 24 pairs, the chosen day, four statistics, the readings themselves, the last millisecond of a day | Boot + port |
 | `ServletContainerIntegrationTests` | what the container rejects before the app sees it, and `application/problem+json` on every error | Boot + port |
 | `OpenApiHttpIntegrationTests` | the document and the UI redirect as served over HTTP | Boot + port |
@@ -296,27 +342,32 @@ A rule sits with the code that owns it — the field rules on the request record
 function — so the tests that can run without a web context do, a web context is only paid for where
 the web layer is what is under test, and a real port only where the container or the socket is.
 
-Coverage is measured, not asserted: line 454 of 457 (99.3%), the three uncovered lines being `main()`
-and one `return null` in the error advice that no input reaches; branch 219 of 247 (88.7%), where the
+Coverage is measured, not asserted: line 484 of 487 (99.4%), the three uncovered lines being `main()`
+and one `return null` in the error advice that no input reaches; branch 240 of 269 (89.2%), where the
 uncovered half of each pair is the side a request never takes. Mutation testing (`pitest`) rewrites
-the bytecode and checks the suite notices: **222 mutants, 222 killed**, with none surviving or left
+the bytecode and checks the suite notices: **242 mutants, 242 killed**, with none surviving or left
 uncovered. `.github/workflows/build.yml` runs the build on JDK 25 and fails if the regenerated
 `openapi.json` differs from the committed one.
 
 ## Requirements
 
+The brief is not fully self-consistent, and it leaves several things unsaid. Each conflict, and the
+decision taken instead of reconciling it, is recorded in [DECISIONS.md](DECISIONS.md) — including the
+one that shapes this API most: the brief asks for "the average value" while also naming `min`, `max`
+and `sum`, so the statistic is a query parameter with no default rather than a hard-wired average.
+
 The brief asks for four things of a query, and each is answered as stated:
 
 | requirement | implementation |
 |---|---|
-| "One or more (or all sensors) to include in results" | repeatable `sensor`; omitted or empty means all |
+| "One or more (or all sensors) to include in results" | repeatable `sensor`; omitted or empty means all; ids that hold no reading are a `404`, or ignored when others hold one |
 | "The metrics … the average value for these metrics" | repeatable `type`; `aggregation=average` for the mean the brief asks for — omitting `aggregation` returns the readings themselves |
 | "The statistic for the metric: min, max, sum or average" | repeatable `aggregation`, one row per statistic |
 | "A date range (between one day and a month, if not specified, the latest data)" | `from` and `to` as UTC days, 1–30 inclusive; neither means the day of the newest reading |
 
-Ingest is one reading per request with a server-assigned id. Three choices the brief leaves open are
+Ingest is one reading per request with a server-assigned id. Four choices the brief leaves open are
 decided here and documented above: both bounds or neither, a blank `type`/`aggregation` is a `400`,
-and days are UTC.
+days are UTC, and a sensor exists while readings are held for it.
 
 ## How prompting was used
 

@@ -177,6 +177,26 @@ class H2StoreTests {
     }
 
     @Test
+    void reportsWhichOfTheNamedSensorsHaveReadings() {
+        H2Store store = seeded();
+
+        // no registry exists: a sensor exists while readings are held for it
+        assertEquals(List.of(1, 2), store.sensorsWithReadings(List.of(1, 9, 2, -1)).stream().sorted().toList());
+        assertTrue(store.sensorsWithReadings(List.of(999)).isEmpty());
+    }
+
+    @Test
+    void reportsAFailedSensorLookupAsAPermanentStoreFailure() {
+        JdbcTemplate jdbc = jdbc();
+        H2Store store = store(jdbc, props(true, SCHEMA, false, null));
+        jdbc.execute("DROP TABLE measurement");
+
+        Store.FailureException broken = assertThrows(Store.FailureException.class,
+                () -> store.sensorsWithReadings(List.of(1)));
+        assertTrue(broken.getMessage().startsWith("sensor existence for "), broken.getMessage());
+    }
+
+    @Test
     void reportsAFailedReadAsAPermanentStoreFailure() {
         JdbcTemplate jdbc = jdbc();
         H2Store store = store(jdbc, props(true, SCHEMA, false, null));

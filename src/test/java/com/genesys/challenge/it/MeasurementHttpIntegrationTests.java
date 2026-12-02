@@ -2,7 +2,10 @@ package com.genesys.challenge.it;
 
 import com.genesys.challenge.it.ApiCalls.Reply;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 
 import java.time.Instant;
@@ -28,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * error responses, and two clients reaching the same row at once.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ExtendWith(OutputCaptureExtension.class)
 class MeasurementHttpIntegrationTests {
 
     @LocalServerPort
@@ -155,6 +159,16 @@ class MeasurementHttpIntegrationTests {
 
         assertEquals(405, response.status(), response.body());
         assertEquals("urn:problem-type:method-not-allowed", response.json().get("type").asString());
+    }
+
+    @Test
+    void logsTheNegativeSensorIdsItCannotAnswerFor(CapturedOutput output) {
+        // an id no reading can carry is not a client error to refuse, but it must not pass unheard
+        Reply response = ApiCalls.get(port, "/measurements?sensor=-1&sensor=-2");
+
+        assertEquals(404, response.status(), response.body());
+        assertTrue(output.getOut().contains("negative sensor ids, which no reading can carry: [-1, -2]"),
+                output.getOut());
     }
 
     @Test
