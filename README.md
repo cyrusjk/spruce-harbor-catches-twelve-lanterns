@@ -195,7 +195,15 @@ which field, what class of failure it is, and whether sending the same request a
 | `type` | the class of failure, `urn:problem-type:<code>` |
 | `retryable` | `true` only when the same request could succeed later |
 | `field` / `parameter` | the body field or query parameter to fix, when the failure is one of those |
-| `error_id` | on an unexpected `500` only: matches the stack trace in the log |
+| `error_id` | on an unexpected `500` only: the value to quote when reporting the failure; it appears in the log next to the stack trace |
+
+`error_id` is a correlation key, not a classification: it is a random UUID for one occurrence of one
+failure, generated when the response is built (`RequestErrorHandler.unexpected`) and written to the
+same log event as the stack trace, as `unhandled failure, error_id=<uuid>`. So `grep 'error_id=<uuid>'`
+finds the trace that produced the `500` the caller saw — that is the whole contract, and the `detail`
+asks the caller to quote it. It is unique per response, meaningless on its own, stable for no request,
+not accepted on input, and not persisted anywhere but the log. No other error carries one: every other
+failure is classified by `type` and its `detail` says what to fix, so there is nothing an id would add.
 
 `retryable` is the one thing a status code cannot say. A 4xx means the request is wrong — fix it and
 send it again. `503` means the service is — wait and resend unchanged. Anything else is a defect, and

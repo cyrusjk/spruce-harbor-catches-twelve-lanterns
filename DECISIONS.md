@@ -60,11 +60,11 @@ A month is 28–31 days depending on the calendar, and the brief does not say wh
   name would accept a reading the service cannot bound or interpret. Adding a metric is adding an enum
   constant; it is not a migration, because the column holds text.
 - **Rejected.** Arbitrary metric strings; a metric registry table (no requirement, and it would need
-  its own lifecycle).
+  its own lifecycle). In a time-series store, unbounded labels would lead to an explosion in cardinality, and needs to be managed.
 
 ### 5. "One or more (or all sensors)" against a brief with no sensor registry
 
-The query can name sensors; nothing says what a sensor is, whether one exists, or what to do when a
+The query can identify sensors; nothing says what a sensor is, whether one exists, or what to do when a
 named id has no data.
 
 - **Decision.** A sensor exists exactly while at least one reading is stored for it. Naming only ids
@@ -91,7 +91,7 @@ instant)` is.
 - **Why.** An update path would make a correction indistinguishable from a new value, and the brief
   asks for ingest, not editing. Naming all three keys is possible because a POST carries exactly one
   sensor; the "one or more of the supplied ids" ambiguity cannot arise on this endpoint, which is why
-  the message is specific instead of hedged.
+  the message is specific instead of hedged. If an update path was required, it would be in a PATCH or PUT, not a POST, and would require the measurement ID.
 
 ### 7. "Handle errors appropriately"
 
@@ -100,6 +100,11 @@ The brief requires no error shape and says nothing about how a failure is classi
 - **Decision.** Every failure is RFC 9457 `application/problem+json` with a stable `type`, a
   `retryable` flag, the field or parameter at fault where there is one, and an `error_id` on an
   unexpected `500`. Predictable input never produces a `500`.
+- **The id is a correlation key, not a code.** It is a random UUID per occurrence, emitted in the
+  response and in the same log event as the stack trace (`unhandled failure, error_id=<uuid>`), so a
+  caller who quotes it lets an operator grep for the trace of that exact `500`. It carries no
+  classification — `type` does that — and only the catch-all handler issues one, because a failure
+  this service has classified and explained has nothing left for an id to identify.
 - **Why.** "Appropriately" is unactionable for a client; a class plus a retryable flag is what a
   caller needs to choose between fixing the request and retrying it.
 
